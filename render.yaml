@@ -1,0 +1,23 @@
+# Render Blueprint: creates the web service, the persistent disk and the settings in one go.
+# A disk needs a paid plan (starter). Without a disk, all stock, bills and customers are lost on every restart.
+services:
+  - type: web
+    name: electrical-shop
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk:
+      name: shop-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: ELEC_NAME
+        value: My Electrical Shop
+      - key: ELEC_PHONE
+        value: ""
+      - key: ELEC_ADDRESS
+        value: ""
+      - key: ELEC_GSTIN
+        value: ""
+      - key: ELEC_OWNER_PASSWORD
+        sync: false           # Render asks you for this at creation - never put it in the file

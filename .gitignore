@@ -1,0 +1,5 @@
+electrical.db
+electrical.db-*
+__pycache__/
+*.pyc
+.env
