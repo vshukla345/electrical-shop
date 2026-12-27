@@ -114,7 +114,7 @@ let cart = newCart(), custResults = [], customersCache = [];
 function newCart() { return { customer: null, lines: [], discount: '', paid: '', paidTouched: false, mode: 'CASH', note: '' }; }
 
 async function api(url, opts = {}) {
-  if (opts.body && typeof opts.body !== 'string') { opts.body = JSON.stringify(opts.body); opts.headers = { 'Content-Type': 'application/json' }; }
+  if (opts.body && !opts.raw && typeof opts.body !== 'string') { opts.body = JSON.stringify(opts.body); opts.headers = { 'Content-Type': 'application/json' }; }
   const r = await fetch(url, opts);
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && url !== '/api/owner/login') { showLogin(); throw new Error('login'); }
@@ -148,7 +148,11 @@ async function start() {
   billFrom = todayIso.slice(0, 8) + '01'; billTo = todayIso;
   cart = newCart(); billShell(); showTab('bill');
 }
-async function loadItems() { allItems = await api('/api/items?include_inactive=true'); }
+async function loadItems() {
+  allItems = await api('/api/items?include_inactive=true');
+  cart.lines.forEach(l => { l.item = allItems.find(i => i.id === l.item.id) || l.item; });
+  if (tab === 'bill' && cart.lines.length && $('cartBox')) renderCart();
+}
 
 function showTab(t) {
   tab = t;
@@ -251,7 +255,9 @@ function updateTotals() {
   cart.lines.forEach((l, i) => {
     $('la_' + i).textContent = rupee(num(l.qty) * num(l.rate));
     const need = cart.lines.filter(x => x.item.id === l.item.id).reduce((s, x) => s + num(x.qty), 0);
-    $('lw_' + i).textContent = need > l.item.stock ? `Only ${qf(l.item.stock)} ${l.item.unit} in stock` : '';
+    const par = l.item.parent_id ? allItems.find(p => p.id === l.item.parent_id) : null;
+    $('lw_' + i).innerHTML = need > l.item.stock
+      ? `Only ${esc(qf(l.item.stock))} ${esc(l.item.unit)} in stock` + (par && par.stock >= 1 ? ` <button class="b sm sec" onclick="openPack(${l.item.id},1)">Open 1 ${esc(par.unit)} (+${esc(qf(l.item.parent_qty))} ${esc(l.item.unit)})</button>` : '') : '';
   });
   $('t_sub').textContent = rupee(c.sub); $('t_total').textContent = rupee(c.total);
   if (!cart.paidTouched && document.activeElement !== $('c_paid')) $('c_paid').value = c.total ? String(c.total) : '';
@@ -292,7 +298,7 @@ function setCustFilter(k) { custFilter = k; renderCustomers(); }
 function setBill(k, v) { if (k === 'from') billFrom = v; else if (k === 'to') billTo = v; else billQ = v; drawBills(); }
 function renderStock() {
   const cats = [...new Set(allItems.map(i => i.category).filter(Boolean))].sort();
-  $('pane_stock').innerHTML = `<div class="toolbar"><input id="st_q" placeholder="Search stock..." value="${esc(stockQ)}" oninput="setStockQ(this.value)"><button class="b" onclick="itemForm(0)">+ Add item</button></div>
+  $('pane_stock').innerHTML = `<div class="toolbar"><input id="st_q" placeholder="Search stock..." value="${esc(stockQ)}" oninput="setStockQ(this.value)"><button class="b" onclick="itemForm(0)">+ Add item</button><button class="b sec" onclick="importForm('items')">Upload from Excel</button></div>
     <datalist id="catList">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
     <div class="chips">${[['all', 'All'], ['low', 'Low stock'], ['out', 'Out of stock'], ['inactive', 'Inactive']].map(([k, n]) => `<button class="chip ${stockFilter === k ? 'on' : ''}" onclick="setStockFilter('${k}')">${n}</button>`).join('')}</div>
     <div id="stockList"></div>`;
@@ -310,12 +316,19 @@ function drawStock() {
     if (i.category !== cat) { cat = i.category; html += `<div class="cat">${esc(cat || 'Other')}</div>`; }
     html += `<div class="it ${!i.active ? 'off' : i.out ? 'out' : i.low ? 'low' : ''}"><div class="mi"><b>${esc(i.name)}</b> ${esc(i.spec)}<div class="s">${esc(i.brand)}${i.warranty_months ? ` \u00B7 ${i.warranty_months} mo warranty` : ''}</div></div>
       <div class="stk"><b class="${i.out ? 'red' : i.low ? 'amb' : ''}">${qf(i.stock)} ${esc(i.unit)}</b><div class="meta">${rupee(i.sell_price)} \u00B7 GST ${i.gst_rate}%</div>
-      <div class="acts"><button class="b sm" onclick="stockForm(${i.id})">+ Stock</button><button class="b sm sec" onclick="itemForm(${i.id})">Edit</button></div></div></div>`;
+      <div class="acts">${i.parent_id ? `<button class="b sm sec" onclick="openPackForm(${i.id})">Open pack</button>` : ''}<button class="b sm" onclick="stockForm(${i.id})">+ Stock</button><button class="b sm sec" onclick="itemForm(${i.id})">Edit</button></div></div></div>`;
   });
   $('stockList').innerHTML = html || '<div class="empty">Nothing matches.</div>';
 }
 async function loadSample() {
   try { const r = await api('/api/items/load-sample', { method: 'POST' }); await loadItems(); renderStock(); } catch (e) { alert(e.message); }
+}
+function packSection(id, i) {
+  if (id && allItems.some(x => x.parent_id === id)) return '<div class="meta" style="margin-bottom:10px">Other items (like loose metres) are cut from this pack.</div>';
+  const opts = allItems.filter(x => x.id !== id && !x.parent_id).map(x => `<option value="${x.id}" ${i.parent_id === x.id ? 'selected' : ''}>${esc(x.name)} ${esc(x.spec)} ${esc(x.brand)} (${esc(x.unit)})</option>`).join('');
+  return `<div class="card" style="background:#fffaf5"><span class="lbl">Cut from a bigger pack? <small>(optional - e.g. loose metres cut from a coil)</small></span>
+    <div class="two"><div class="fld"><select id="i_parent"><option value="">No - it is not cut from anything</option>${opts}</select></div>
+    <div class="fld"><input id="i_pq" type="number" inputmode="decimal" min="0" step="any" placeholder="Units of this item in one pack, e.g. 90" value="${i.parent_qty || ''}"></div></div></div>`;
 }
 function itemForm(id) {
   const i = id ? allItems.find(x => x.id === id) : { name: '', spec: '', brand: '', category: '', unit: 'pcs', sell_price: '', cost_price: '', gst_rate: 18, hsn: '', warranty_months: 0, low_stock: 0, active: true };
@@ -331,6 +344,7 @@ function itemForm(id) {
     <div class="three"><div class="fld"><span class="lbl">HSN code</span><input id="i_hsn" value="${esc(i.hsn)}" maxlength="8" inputmode="numeric"></div>
       <div class="fld"><span class="lbl">Warranty <small>(months)</small></span><input id="i_war" type="number" min="0" max="120" value="${esc(i.warranty_months)}"></div>
       <div class="fld"><span class="lbl">Low-stock alert at</span><input id="i_low" type="number" inputmode="decimal" min="0" step="any" value="${esc(i.low_stock)}"></div></div>
+    ${packSection(id, i)}
     ${id ? `<label class="row" style="margin-bottom:10px"><input type="checkbox" id="i_active" style="width:auto" ${i.active ? 'checked' : ''}> Item is on sale <small>(untick to hide it from billing)</small></label>`
          : `<div class="fld"><span class="lbl">Stock you have now</span><input id="i_open" type="number" inputmode="decimal" min="0" step="any" value="0"></div>`}
     <div class="err" id="i_err"></div>
@@ -340,6 +354,7 @@ async function saveItem(id) {
   const body = { name: $('i_name').value, spec: $('i_spec').value, brand: $('i_brand').value, category: $('i_cat').value, unit: $('i_unit').value,
     sell_price: num($('i_sell').value), cost_price: num($('i_cost').value), gst_rate: num($('i_gst').value), hsn: $('i_hsn').value.trim(),
     warranty_months: parseInt($('i_war').value) || 0, low_stock: num($('i_low').value) };
+  if ($('i_parent')) { body.parent_id = $('i_parent').value ? parseInt($('i_parent').value) : null; body.parent_qty = body.parent_id ? num($('i_pq').value) : 0; }
   if (id) body.active = $('i_active').checked; else body.opening_stock = num($('i_open').value);
   try { await api(id ? '/api/items/' + id : '/api/items', { method: id ? 'PATCH' : 'POST', body }); await loadItems(); closeModal(); renderStock(); }
   catch (e) { $('i_err').textContent = e.message; }
@@ -351,7 +366,7 @@ async function deleteItem(id) {
 async function stockForm(id) {
   const i = allItems.find(x => x.id === id);
   let moves = []; try { moves = await api(`/api/items/${id}/moves`); } catch (e) {}
-  const RS = { SALE: 'Sold', PURCHASE: 'Bought', ADJUST: 'Correction', OPENING: 'Opening', CANCEL: 'Bill cancelled' };
+  const RS = { SALE: 'Sold', PURCHASE: 'Bought', ADJUST: 'Correction', OPENING: 'Opening', CANCEL: 'Bill cancelled', OPEN: 'Pack opened' };
   openModal('Stock: ' + i.name + (i.spec ? ' ' + i.spec : ''), `
     <div class="meta">Now in stock: <b>${qf(i.stock)} ${esc(i.unit)}</b></div>
     <div class="two" style="margin-top:10px"><div class="fld"><span class="lbl">What happened</span><select id="s_reason" onchange="$('s_costBox').style.display=this.value==='PURCHASE'?'':'none'"><option value="PURCHASE">Bought / received stock (+)</option><option value="ADJUST">Correction, damage, count (+ or -)</option></select></div>
@@ -368,9 +383,62 @@ async function saveStock(id) {
   catch (e) { $('s_err').textContent = e.message; }
 }
 
+async function openPack(id, n) {
+  try { await api(`/api/items/${id}/open`, { method: 'POST', body: { packs: n } }); await loadItems(); if (tab === 'stock') renderStock(); else if (tab === 'today') renderToday(); }
+  catch (e) { alert(e.message); }
+}
+function openPackForm(id) {
+  const i = allItems.find(x => x.id === id), p = allItems.find(x => x.id === i.parent_id);
+  if (!p) return;
+  openModal('Open pack: ' + i.name + ' ' + i.spec, `<div class="meta">${esc(p.name)} ${esc(p.spec)}: <b>${qf(p.stock)} ${esc(p.unit)}</b> in stock. One ${esc(p.unit)} gives <b>${qf(i.parent_qty)} ${esc(i.unit)}</b>.<br>${esc(i.name)} ${esc(i.spec)} now: <b>${qf(i.stock)} ${esc(i.unit)}</b>.</div>
+    <div class="fld" style="margin-top:10px"><span class="lbl">How many ${esc(p.unit)} to open?</span><input id="op_n" type="number" min="1" step="1" value="1"></div>
+    <div class="err" id="op_err"></div><button class="b full" onclick="doOpenPack(${id})">Open</button>`);
+}
+async function doOpenPack(id) {
+  try { await api(`/api/items/${id}/open`, { method: 'POST', body: { packs: parseInt($('op_n').value) || 0 } }); await loadItems(); closeModal(); if (tab === 'stock') renderStock(); else if (tab === 'today') renderToday(); }
+  catch (e) { $('op_err').textContent = e.message; }
+}
+
+// ============================================================ UPLOAD
+let importBytes = null, importName = '', importKind = '';
+function importForm(kind) {
+  importKind = kind; importBytes = null; importName = '';
+  const what = kind === 'items' ? 'items' : 'customers';
+  openModal(kind === 'items' ? 'Upload items from Excel' : 'Upload customers from Excel', `
+    <div class="meta"><b>1.</b> Download the sample file and put your ${what} in it (or copy your own sheet into it).<br><b>2.</b> Choose the file - Excel (.xlsx) or CSV.<br><b>3.</b> Check the preview, then press Import. Nothing is saved before that.</div>
+    <div class="row" style="margin:10px 0"><a class="b sec" href="/api/import/template/${kind}">Download sample file</a></div>
+    <div class="fld"><input type="file" id="imp_file" accept=".csv,.xlsx" onchange="importPick(this)"></div>
+    <label class="row" style="margin-bottom:8px"><input type="checkbox" id="imp_upd" style="width:auto" onchange="if(importBytes)importRun(false)"> ${kind === 'items' ? 'Update the price, GST etc. of items that already exist <small>(stock is never changed by an upload)</small>' : 'Update the name, address etc. of customers that already exist <small>(old balance is never changed)</small>'}</label>
+    <div class="err" id="imp_err"></div><div id="imp_res"></div>`);
+}
+async function importPick(input) {
+  const f = input.files && input.files[0]; if (!f) return;
+  $('imp_err').textContent = ''; $('imp_res').innerHTML = '';
+  if (f.size > 3000000) { $('imp_err').textContent = 'File is too large (limit 3 MB).'; return; }
+  importName = f.name; importBytes = new Uint8Array(await f.arrayBuffer());
+  importRun(false);
+}
+async function importRun(commit) {
+  $('imp_err').textContent = ''; if (!commit) $('imp_res').innerHTML = '<div class="meta">Checking the file...</div>';
+  let r;
+  try {
+    r = await api(`/api/import/${importKind}?filename=${encodeURIComponent(importName)}&commit=${commit}&update=${$('imp_upd').checked}`, { method: 'POST', body: importBytes, raw: true, headers: { 'Content-Type': 'application/octet-stream' } });
+  } catch (e) { $('imp_res').innerHTML = ''; $('imp_err').textContent = e.message; return; }
+  const what = importKind === 'items' ? 'items' : 'customers';
+  const good = r.new + r.update;
+  let html = `<div class="card"><b>${r.total} rows in the file</b><div class="meta">${r.new} new ${what}` + (r.update ? ` \u00B7 ${r.update} existing will be updated` : '') + (r.skipped ? ` \u00B7 ${r.skipped} already exist (left as they are)` : '') + (r.error_count ? ` \u00B7 <b class="red">${r.error_count} with problems</b>` : '') + '</div></div>';
+  if (r.committed) html = `<div class="card" style="border-color:var(--ok)"><b class="ok">Done. ${good} ${what} saved.</b></div>` + html;
+  else if (r.preview.length) html += '<h3>Preview</h3>' + r.preview.map(p => `<div class="led"><span>${esc(p.label)}</span><small>${p.action === 'new' ? 'new' : 'update'}</small></div>`).join('') + (good > r.preview.length ? `<div class="meta">...and ${good - r.preview.length} more</div>` : '');
+  if (r.errors.length) html += `<h3>Rows with problems ${r.committed ? '(not saved)' : '(will be skipped)'}</h3>` + r.errors.slice(0, 20).map(e => `<div class="led"><span>Row ${e.row}${e.label ? ': ' + esc(e.label) : ''}</span><small class="red">${esc(e.message)}</small></div>`).join('') + (r.errors.length > 20 ? `<div class="meta">...and ${r.error_count - 20} more</div>` : '');
+  if (!r.committed && good > 0) html += `<button class="b full" style="margin-top:12px" onclick="importRun(true)">Import ${good} ${what}</button>` + (r.error_count ? '<div class="meta" style="margin-top:6px">The rows with problems are skipped. You can also fix your file and choose it again.</div>' : '');
+  if (!r.committed && good === 0) html += '<div class="meta" style="margin-top:8px">Nothing to import. Fix the file and choose it again.</div>';
+  $('imp_res').innerHTML = html;
+  if (r.committed) { importBytes = null; if (importKind === 'items') { await loadItems(); if (tab === 'stock') renderStock(); } else if (tab === 'customers') drawCustomers(); }
+}
+
 // ============================================================ CUSTOMERS
 async function renderCustomers() {
-  $('pane_customers').innerHTML = `<div class="toolbar"><input id="cu_q" placeholder="Search customers..." value="${esc(custQ)}" oninput="setCustQ(this.value)"><button class="b" onclick="customerForm(0,false)">+ Add customer</button></div>
+  $('pane_customers').innerHTML = `<div class="toolbar"><input id="cu_q" placeholder="Search customers..." value="${esc(custQ)}" oninput="setCustQ(this.value)"><button class="b" onclick="customerForm(0,false)">+ Add customer</button><button class="b sec" onclick="importForm('customers')">Upload from Excel</button></div>
     <div class="chips">${[['all', 'All'], ['owing', 'Owes money']].map(([k, n]) => `<button class="chip ${custFilter === k ? 'on' : ''}" onclick="setCustFilter('${k}')">${n}</button>`).join('')}</div><div id="custList"></div>`;
   await drawCustomers();
 }
@@ -380,7 +448,7 @@ async function drawCustomers() {
     <div class="stk"><b class="${c.balance > 0.004 ? 'red' : ''}">${c.balance > 0.004 ? rupee(c.balance) : 'Clear'}</b>${c.balance > 0.004 ? '<div class="meta">pending</div>' : ''}</div></div>`).join('') || '<div class="empty">No customers yet.</div>';
 }
 function customerForm(id, fromBill) {
-  const c = id ? customersCache.find(x => x.id === id) : { name: '', phone: '', kind: 'retail', address: '', gstin: '', notes: '' };
+  const c = id ? customersCache.find(x => x.id === id) : { name: '', phone: '', kind: 'retail', address: '', gstin: '', notes: '', opening_balance: 0 };
   openModal(id ? 'Edit customer' : 'New customer', `
     <div class="two"><div class="fld"><span class="lbl">Name</span><input id="c_name" value="${esc(c.name)}" maxlength="80"></div>
       <div class="fld"><span class="lbl">Mobile</span><input id="c_phone" inputmode="numeric" value="${esc(c.phone)}" maxlength="14"></div></div>
@@ -388,13 +456,14 @@ function customerForm(id, fromBill) {
     <div class="fld"><span class="lbl">Address <small>(optional)</small></span><input id="c_addr" value="${esc(c.address)}" maxlength="200"></div>
     <div class="two"><div class="fld"><span class="lbl">GSTIN <small>(optional)</small></span><input id="c_gstin" value="${esc(c.gstin)}" maxlength="15" style="text-transform:uppercase"></div>
       <div class="fld"><span class="lbl">Notes</span><input id="c_notes" value="${esc(c.notes)}" maxlength="200"></div></div>
+    <div class="fld"><span class="lbl">Old balance <small>- what they already owed you before you started using this app</small></span><input id="c_open" type="number" inputmode="decimal" min="0" step="any" value="${c.opening_balance || 0}"></div>
     <div class="err" id="c_err"></div><button class="b full" onclick="saveCustomer(${id},${!!fromBill})">Save</button>`);
 }
 async function saveCustomer(id, fromBill) {
   const phone = digits($('c_phone').value);
   if ($('c_name').value.trim().length < 2) { $('c_err').textContent = 'Enter the name'; return; }
   if (!PHONE_RE.test(phone)) { $('c_err').textContent = 'Enter a valid 10-digit mobile number'; return; }
-  const body = { name: $('c_name').value, phone, kind: $('c_kind').value, address: $('c_addr').value, gstin: $('c_gstin').value.trim().toUpperCase(), notes: $('c_notes').value };
+  const body = { name: $('c_name').value, phone, kind: $('c_kind').value, address: $('c_addr').value, gstin: $('c_gstin').value.trim().toUpperCase(), notes: $('c_notes').value, opening_balance: num($('c_open').value) };
   try {
     const c = await api(id ? '/api/customers/' + id : '/api/customers', { method: id ? 'PATCH' : 'POST', body });
     closeModal();
