@@ -88,6 +88,7 @@ const fmt = iso => iso ? new Date(iso + 'T00:00').toLocaleDateString('en-IN', { 
       ${due > 0.004 ? '<div class="due"><span>On credit (balance)</span><span>' + money(due) + '</span></div>' : ''}
     </div>
     <div class="sm" style="margin-top:8px">Prices include GST. ${b.note ? 'Note: ' + esc(b.note) : ''}</div>
+    ${b.credit_notes && b.credit_notes.length ? '<div class="sm" style="margin-top:6px">Returns on this bill: ' + b.credit_notes.map(n => esc(n.number) + ' (' + money(n.total) + ')').join(', ') + '</div>' : ''}
     <div class="foot">${esc(s.footer || '')}</div>`;
   msg.style.display = 'none';
   document.getElementById('sheet').style.display = '';
