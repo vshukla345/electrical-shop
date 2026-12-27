@@ -10,14 +10,18 @@ Prices are GST-inclusive (MRP style). The invoice shows the taxable value and th
 Nothing here files GST returns - check the invoice format with your accountant.
 """
 import calendar
+import csv
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
 import secrets
 import sqlite3
 import time
+import zipfile
+import xml.etree.ElementTree as ET
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -26,7 +30,7 @@ from typing import Literal
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 BASE = Path(__file__).parent
 DB_PATH = os.environ.get("ELEC_DB", str(BASE / "electrical.db"))
@@ -42,6 +46,8 @@ UNITS = ("pcs", "m", "coil", "box", "pack", "kg", "set", "pair", "roll")
 WHOLE_UNITS = ("pcs", "coil", "box", "pack", "set", "pair", "roll")   # cannot be sold in fractions
 MODES = ("CASH", "UPI", "CARD", "BANK", "CHEQUE")
 MAX_MONEY = 10_000_000
+IMPORT_MAX_BYTES = 3_000_000
+IMPORT_MAX_ROWS = 5000
 GSTIN_RE = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
 DEFAULT_DUES_TEXT = ("Hello {name}, this is a gentle reminder from {shop}. "
                      "Your pending balance is {amount}. Please pay at your convenience. Thank you.")
@@ -123,13 +129,14 @@ def init_db() -> None:
                 sell_price REAL NOT NULL, cost_price REAL NOT NULL DEFAULT 0,
                 gst_rate REAL NOT NULL DEFAULT 18, hsn TEXT NOT NULL DEFAULT '',
                 warranty_months INTEGER NOT NULL DEFAULT 0, low_stock REAL NOT NULL DEFAULT 0,
-                stock REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+                stock REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL,
+                parent_id INTEGER REFERENCES items(id) ON DELETE SET NULL, parent_qty REAL NOT NULL DEFAULT 0);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_items_uniq ON items(lower(name), lower(spec), lower(brand));
             CREATE TABLE IF NOT EXISTS customers (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL, phone TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'retail',
                 address TEXT NOT NULL DEFAULT '', gstin TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL);
+                created_at TEXT NOT NULL, opening_balance REAL NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS bills (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 customer_id INTEGER REFERENCES customers(id),
@@ -166,6 +173,13 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_moves_item ON stock_moves(item_id);
             """
         )
+        # databases made by an earlier version get the new columns
+        for table, col, ddl in (
+                ("items", "parent_id", "INTEGER REFERENCES items(id) ON DELETE SET NULL"),
+                ("items", "parent_qty", "REAL NOT NULL DEFAULT 0"),
+                ("customers", "opening_balance", "REAL NOT NULL DEFAULT 0")):
+            if col not in [r["name"] for r in con.execute(f"PRAGMA table_info({table})")]:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         if not meta_get(con, "name") and ENV_NAME:
             meta_set(con, "name", ENV_NAME)
 
@@ -228,7 +242,7 @@ def money(v: float) -> float:
 
 
 def balance_sql(alias: str = "c") -> str:
-    return (f"(COALESCE((SELECT SUM(total) FROM bills b WHERE b.customer_id={alias}.id AND b.status='ACTIVE'),0)"
+    return (f"({alias}.opening_balance + COALESCE((SELECT SUM(total) FROM bills b WHERE b.customer_id={alias}.id AND b.status='ACTIVE'),0)"
             f" - COALESCE((SELECT SUM(amount) FROM payments p WHERE p.customer_id={alias}.id),0))")
 
 
@@ -305,6 +319,8 @@ class ItemIn(BaseModel):
     low_stock: float = Field(default=0, ge=0, le=1_000_000)
     opening_stock: float = Field(default=0, ge=0, le=1_000_000)
     active: bool = True
+    parent_id: int | None = None                       # this item is cut from a bigger pack (a coil -> metres)
+    parent_qty: float = Field(default=0, ge=0, le=100_000)   # how many of THIS item one pack holds
 
     @field_validator("name", "spec", "brand", "category")
     @classmethod
@@ -327,6 +343,10 @@ class ItemIn(BaseModel):
         return v
 
 
+class OpenPackIn(BaseModel):
+    packs: int = Field(default=1, ge=1, le=1000)
+
+
 class StockIn(BaseModel):
     qty: float = Field(ge=-1_000_000, le=1_000_000)
     reason: Literal["PURCHASE", "ADJUST"] = "PURCHASE"
@@ -341,6 +361,7 @@ class CustomerIn(BaseModel):
     address: str = Field(default="", max_length=200)
     gstin: str = Field(default="", max_length=15)
     notes: str = Field(default="", max_length=200)
+    opening_balance: float = Field(default=0, ge=0, le=MAX_MONEY)   # what they already owed before you started
 
     @field_validator("name", "address", "notes")
     @classmethod
@@ -448,14 +469,33 @@ def items_list(q: str = "", low: bool = False, include_inactive: bool = False):
         return [item_view(r) for r in con.execute(sql, args)]
 
 
+def check_parent(con, body: ItemIn, item_id: int | None = None) -> float:
+    """Validate the 'cut from a bigger pack' link and return the pack size to store."""
+    if body.parent_id is None:
+        return 0.0
+    if body.parent_qty <= 0:
+        raise HTTPException(422, "Say how many units one pack contains (for example 90 for a 90 m coil)")
+    if item_id is not None and body.parent_id == item_id:
+        raise HTTPException(422, "An item cannot be cut from itself")
+    p = con.execute("SELECT * FROM items WHERE id=?", (body.parent_id,)).fetchone()
+    if not p:
+        raise HTTPException(422, "The pack item was not found")
+    if p["parent_id"] is not None:
+        raise HTTPException(422, "That pack is itself cut from another item - choose the biggest pack")
+    if item_id is not None and con.execute("SELECT 1 FROM items WHERE parent_id=?", (item_id,)).fetchone():
+        raise HTTPException(422, "Other items are cut from this one, so it cannot be cut from another item")
+    return r3(body.parent_qty)
+
+
 def _insert_item(con, body: ItemIn) -> int:
     try:
         cur = con.execute(
             """INSERT INTO items(name,spec,brand,category,unit,sell_price,cost_price,gst_rate,hsn,warranty_months,
-                                 low_stock,stock,active,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                 low_stock,stock,active,created_at,parent_id,parent_qty)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (body.name, body.spec, body.brand, body.category, body.unit, r2(body.sell_price), r2(body.cost_price),
              body.gst_rate, body.hsn, body.warranty_months, r3(body.low_stock), r3(body.opening_stock),
-             1 if body.active else 0, now_iso()))
+             1 if body.active else 0, now_iso(), body.parent_id, r3(body.parent_qty) if body.parent_id else 0))
     except sqlite3.IntegrityError:
         raise HTTPException(409, "This item (same name, spec and brand) already exists")
     if body.opening_stock > 0:
@@ -469,6 +509,7 @@ def item_create(body: ItemIn):
     if body.unit in WHOLE_UNITS and body.opening_stock != int(body.opening_stock):
         raise HTTPException(422, f"Stock of an item sold in '{body.unit}' must be a whole number")
     with db() as con:
+        check_parent(con, body)
         iid = _insert_item(con, body)
         return item_view(con.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone())
 
@@ -480,11 +521,16 @@ def items_sample():
         if con.execute("SELECT 1 FROM items LIMIT 1").fetchone():
             raise HTTPException(409, "The shop already has items - sample items are only for an empty shop")
         rows = json.loads((BASE / "seed_items.json").read_text(encoding="utf-8"))
-        for s in rows:
+        for s in sorted(rows, key=lambda r: "pack" in r):      # whole packs first, so the cut-up items can point at them
+            parent_id, per = None, 0
+            if "pack" in s:
+                p = con.execute("SELECT id FROM items WHERE lower(name)=? AND lower(spec)=? AND lower(brand)=?",
+                                (s["name"].lower(), s["pack"]["spec"].lower(), s["brand"].lower())).fetchone()
+                parent_id, per = (p["id"], s["pack"]["per"]) if p else (None, 0)
             _insert_item(con, ItemIn(name=s["name"], spec=s["spec"], brand=s["brand"], category=s["category"],
                                      unit=s["unit"], sell_price=s["sell"], cost_price=s["cost"], gst_rate=s["gst"],
                                      hsn=s["hsn"], warranty_months=s["warranty"], low_stock=s["low"],
-                                     opening_stock=s["stock"]))
+                                     opening_stock=s["stock"], parent_id=parent_id, parent_qty=per))
         return {"added": len(rows)}
 
 
@@ -494,12 +540,14 @@ def item_update(item_id: int, body: ItemIn):
         cur = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
         if not cur:
             raise HTTPException(404, "Item not found")
+        pq = check_parent(con, body, item_id)
         try:
             con.execute(
                 """UPDATE items SET name=?,spec=?,brand=?,category=?,unit=?,sell_price=?,cost_price=?,gst_rate=?,hsn=?,
-                          warranty_months=?,low_stock=?,active=? WHERE id=?""",
+                          warranty_months=?,low_stock=?,active=?,parent_id=?,parent_qty=? WHERE id=?""",
                 (body.name, body.spec, body.brand, body.category, body.unit, r2(body.sell_price), r2(body.cost_price),
-                 body.gst_rate, body.hsn, body.warranty_months, r3(body.low_stock), 1 if body.active else 0, item_id))
+                 body.gst_rate, body.hsn, body.warranty_months, r3(body.low_stock), 1 if body.active else 0,
+                 body.parent_id, pq, item_id))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "Another item with the same name, spec and brand already exists")
         return item_view(con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone())
@@ -540,6 +588,31 @@ def item_stock(item_id: int, body: StockIn):
         return item_view(con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone())
 
 
+@app.post("/api/items/{item_id}/open", dependencies=OWN)
+def item_open_pack(item_id: int, body: OpenPackIn):
+    """Cut open whole packs: 1 coil of wire becomes 90 metres of wire."""
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        child = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+        if not child:
+            raise HTTPException(404, "Item not found")
+        if child["parent_id"] is None or child["parent_qty"] <= 0:
+            raise HTTPException(409, "This item is not linked to a bigger pack. Edit the item to link it.")
+        parent = con.execute("SELECT * FROM items WHERE id=?", (child["parent_id"],)).fetchone()
+        if r3(parent["stock"]) < body.packs:
+            raise HTTPException(409, f"Only {parent['stock']:g} {parent['unit']} of {parent['name']} {parent['spec']} left to open".replace("  ", " "))
+        added = r3(body.packs * child["parent_qty"])
+        con.execute("UPDATE items SET stock=? WHERE id=?", (r3(parent["stock"] - body.packs), parent["id"]))
+        con.execute("UPDATE items SET stock=? WHERE id=?", (r3(child["stock"] + added), item_id))
+        label = " ".join(x for x in (child["name"], child["spec"]) if x)
+        con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
+                    (parent["id"], -body.packs, "OPEN", label, "Pack opened", now_iso()))
+        con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
+                    (item_id, added, "OPEN", label, f"From {body.packs} {parent['unit']}", now_iso()))
+        return {"item": item_view(con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()),
+                "parent": item_view(con.execute("SELECT * FROM items WHERE id=?", (parent["id"],)).fetchone())}
+
+
 @app.get("/api/items/{item_id}/moves", dependencies=OWN)
 def item_moves(item_id: int):
     with db() as con:
@@ -567,8 +640,8 @@ def customers_list(q: str = "", owing: bool = False):
 def customer_create(body: CustomerIn):
     with db() as con:
         try:
-            cur = con.execute("INSERT INTO customers(name,phone,kind,address,gstin,notes,created_at) VALUES (?,?,?,?,?,?,?)",
-                              (body.name, body.phone, body.kind, body.address, body.gstin, body.notes, now_iso()))
+            cur = con.execute("INSERT INTO customers(name,phone,kind,address,gstin,notes,created_at,opening_balance) VALUES (?,?,?,?,?,?,?,?)",
+                              (body.name, body.phone, body.kind, body.address, body.gstin, body.notes, now_iso(), r2(body.opening_balance)))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "A customer with this mobile number already exists")
         r = con.execute(f"SELECT c.*, {balance_sql()} AS balance FROM customers c WHERE id=?", (cur.lastrowid,)).fetchone()
@@ -590,6 +663,9 @@ def customer_get(cid: int):
             entries.append({"type": "PAYMENT", "id": p["id"], "date": p["paid_on"], "at": p["created_at"],
                             "label": f"Received ({p['mode'].title()})" + (f" - {p['note']}" if p["note"] else ""),
                             "amount": -p["amount"], "cancelled": False})
+        if r["opening_balance"]:
+            entries.append({"type": "OPENING", "id": 0, "date": r["created_at"][:10], "at": r["created_at"],
+                            "label": "Old balance (before this app)", "amount": r["opening_balance"], "cancelled": False})
         entries.sort(key=lambda e: (e["at"], e["id"]), reverse=True)
         return {"customer": customer_view(r), "ledger": entries[:200]}
 
@@ -600,8 +676,8 @@ def customer_update(cid: int, body: CustomerIn):
         if not con.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
             raise HTTPException(404, "Customer not found")
         try:
-            con.execute("UPDATE customers SET name=?,phone=?,kind=?,address=?,gstin=?,notes=? WHERE id=?",
-                        (body.name, body.phone, body.kind, body.address, body.gstin, body.notes, cid))
+            con.execute("UPDATE customers SET name=?,phone=?,kind=?,address=?,gstin=?,notes=?,opening_balance=? WHERE id=?",
+                        (body.name, body.phone, body.kind, body.address, body.gstin, body.notes, r2(body.opening_balance), cid))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "Another customer already has this mobile number")
         r = con.execute(f"SELECT c.*, {balance_sql()} AS balance FROM customers c WHERE id=?", (cid,)).fetchone()
@@ -611,11 +687,12 @@ def customer_update(cid: int, body: CustomerIn):
 @app.delete("/api/customers/{cid}", dependencies=OWN)
 def customer_delete(cid: int):
     with db() as con:
-        if not con.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
+        cu = con.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+        if not cu:
             raise HTTPException(404, "Customer not found")
-        if (con.execute("SELECT 1 FROM bills WHERE customer_id=? LIMIT 1", (cid,)).fetchone()
+        if (cu["opening_balance"] or con.execute("SELECT 1 FROM bills WHERE customer_id=? LIMIT 1", (cid,)).fetchone()
                 or con.execute("SELECT 1 FROM payments WHERE customer_id=? LIMIT 1", (cid,)).fetchone()):
-            raise HTTPException(409, "This customer has bills or payments, so the record must be kept")
+            raise HTTPException(409, "This customer has bills, payments or an old balance, so the record must be kept")
         con.execute("DELETE FROM customers WHERE id=?", (cid,))
         return {"ok": True}
 
@@ -833,6 +910,339 @@ def summary():
             "low_count": len(low), "low": low[:10],
             "stock_value": r2(sv["v"]), "item_count": sv["n"],
         }
+
+
+# ----------------------------------------------------------------- upload
+# Owners bring their existing list as Excel (.xlsx) or CSV. Every upload is checked first (preview) and
+# nothing is saved until the owner presses Import; rows with problems are listed and skipped.
+def _key(h: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(h).lower())
+
+
+ITEM_COLS = {
+    "name": ["name", "item", "itemname", "product", "productname", "description"],
+    "spec": ["spec", "size", "specification", "variant", "model"],
+    "brand": ["brand", "make", "company"],
+    "category": ["category", "group"],
+    "unit": ["unit", "uom", "soldby", "sellby"],
+    "sell_price": ["sellprice", "sellingprice", "sellingpricewithgst", "price", "mrp", "rate", "salesprice"],
+    "cost_price": ["costprice", "buyingprice", "purchaseprice", "cost", "buyprice"],
+    "gst_rate": ["gst", "gstrate", "gstpercent", "tax", "taxrate"],
+    "hsn": ["hsn", "hsncode", "sac"],
+    "warranty_months": ["warranty", "warrantymonths", "warrantyinmonths"],
+    "low_stock": ["lowstock", "lowstockalert", "minstock", "minimumstock", "reorderlevel", "alertat"],
+    "stock": ["stock", "stocknow", "openingstock", "qty", "quantity", "currentstock", "onhand"],
+}
+CUSTOMER_COLS = {
+    "name": ["name", "customer", "customername", "party", "partyname"],
+    "phone": ["phone", "mobile", "mobileno", "mobilenumber", "phonenumber", "contact"],
+    "kind": ["type", "kind", "customertype", "category"],
+    "address": ["address", "location", "city"],
+    "gstin": ["gstin", "gstno", "gstnumber"],
+    "notes": ["notes", "note", "remarks"],
+    "opening_balance": ["oldbalance", "openingbalance", "balance", "dues", "due", "outstanding", "pending", "amountdue"],
+}
+UNIT_ALIASES = {"pc": "pcs", "piece": "pcs", "pieces": "pcs", "nos": "pcs", "no": "pcs", "number": "pcs", "each": "pcs",
+                "mtr": "m", "mtrs": "m", "meter": "m", "metre": "m", "meters": "m", "metres": "m", "kgs": "kg",
+                "kilogram": "kg", "coils": "coil", "boxes": "box", "packs": "pack", "packet": "pack",
+                "sets": "set", "pairs": "pair", "rolls": "roll"}
+XLSX_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+           "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+           "pr": "http://schemas.openxmlformats.org/package/2006/relationships"}
+
+
+def _num_text(v) -> str:
+    """Turn a spreadsheet number into text without a stray '.0'."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return str(int(f)) if f.is_integer() and abs(f) < 1e15 else repr(f)
+
+
+def _col_index(ref: str) -> int:
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group(0):
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def _read_xlsx(raw: bytes) -> list[tuple[int, list[str]]]:
+    """Minimal .xlsx reader (first sheet) using only the standard library."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise HTTPException(422, "This does not look like a valid Excel (.xlsx) file")
+    if sum(i.file_size for i in zf.infolist()) > 40_000_000:
+        raise HTTPException(422, "This Excel file is too large to read")
+
+    def load(name: str):
+        data = zf.read(name)
+        if b"<!DOCTYPE" in data[:2000].upper() or b"<!ENTITY" in data.upper():
+            raise HTTPException(422, "This Excel file has unexpected content")
+        return ET.fromstring(data)
+
+    try:
+        sheet_path = "xl/worksheets/sheet1.xml"
+        if "xl/workbook.xml" in zf.namelist() and "xl/_rels/workbook.xml.rels" in zf.namelist():
+            wb = load("xl/workbook.xml")
+            first = wb.find("m:sheets/m:sheet", XLSX_NS)
+            rid = first.get("{%s}id" % XLSX_NS["r"]) if first is not None else None
+            if rid:
+                for rel in load("xl/_rels/workbook.xml.rels").findall("pr:Relationship", XLSX_NS):
+                    if rel.get("Id") == rid:
+                        t = rel.get("Target").lstrip("/")
+                        sheet_path = t if t.startswith("xl/") else "xl/" + t
+        strings: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            for si in load("xl/sharedStrings.xml").findall("m:si", XLSX_NS):
+                strings.append("".join(t.text or "" for t in si.iter("{%s}t" % XLSX_NS["m"])))
+        sheet = load(sheet_path)
+        out: list[tuple[int, list[str]]] = []
+        for row in sheet.iter("{%s}row" % XLSX_NS["m"]):
+            if len(out) > IMPORT_MAX_ROWS + 1:
+                raise HTTPException(422, f"Too many rows - upload at most {IMPORT_MAX_ROWS} rows at a time")
+            cells: dict[int, str] = {}
+            for c in row.findall("m:c", XLSX_NS):
+                ref, kind = c.get("r") or "", c.get("t")
+                v = c.find("m:v", XLSX_NS)
+                if kind == "inlineStr":
+                    text = "".join(t.text or "" for t in c.iter("{%s}t" % XLSX_NS["m"]))
+                elif v is None or v.text is None:
+                    continue
+                elif kind == "s":
+                    text = strings[int(v.text)] if int(v.text) < len(strings) else ""
+                elif kind in ("str", "e"):
+                    text = v.text
+                elif kind == "b":
+                    text = "1" if v.text == "1" else "0"
+                else:
+                    text = _num_text(v.text)
+                if ref and re.match(r"[A-Z]+\d+$", ref):
+                    cells[_col_index(ref)] = text
+                else:
+                    cells[len(cells)] = text
+            if cells:
+                out.append((int(row.get("r") or len(out) + 1), [cells.get(i, "") for i in range(max(cells) + 1)]))
+        return out
+    except HTTPException:
+        raise
+    except (KeyError, ET.ParseError, ValueError, AttributeError, IndexError):
+        raise HTTPException(422, "Could not read this Excel file. Try saving it again as .xlsx or as CSV.")
+
+
+def _read_csv(raw: bytes) -> list[tuple[int, list[str]]]:
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")           # Excel's "CSV" on Windows
+    first = text.split("\n", 1)[0]
+    delim = max((",", ";", "\t"), key=first.count)
+    out = []
+    for n, cells in enumerate(csv.reader(io.StringIO(text), delimiter=delim), start=1):
+        if any(c.strip() for c in cells):
+            if len(out) > IMPORT_MAX_ROWS + 1:
+                raise HTTPException(422, f"Too many rows - upload at most {IMPORT_MAX_ROWS} rows at a time")
+            out.append((n, [c.strip() for c in cells]))
+    return out
+
+
+def read_records(kind: str, raw: bytes, filename: str) -> list[tuple[int, dict]]:
+    low = filename.lower()
+    if raw[:2] == b"PK" or low.endswith(".xlsx"):
+        table = _read_xlsx(raw)
+    elif low.endswith(".xls"):
+        raise HTTPException(422, "Old .xls files are not supported. In Excel choose Save As and pick .xlsx or CSV.")
+    else:
+        table = _read_csv(raw)
+    if not table:
+        raise HTTPException(422, "The file is empty")
+    cols = ITEM_COLS if kind == "items" else CUSTOMER_COLS
+    header = [_key(h) for h in table[0][1]]
+    where: dict[str, int] = {}
+    for field, names in cols.items():
+        for i, h in enumerate(header):
+            if h in names:
+                where[field] = i
+                break
+    need = ["name", "sell_price"] if kind == "items" else ["name", "phone"]
+    missing = [n for n in need if n not in where]
+    if missing:
+        pretty = {"name": "Name", "sell_price": "Selling price", "phone": "Mobile"}
+        raise HTTPException(422, "The first row must have these column headings: " + ", ".join(pretty[m] for m in missing)
+                            + ". Download the sample file to see the layout.")
+    recs = []
+    for rownum, cells in table[1:]:
+        rec = {f: cells[i].strip() for f, i in where.items() if i < len(cells) and cells[i].strip() != ""}
+        if rec:
+            recs.append((rownum, rec))
+    if not recs:
+        raise HTTPException(422, "The file has headings but no rows")
+    return recs
+
+
+def _parse_num(v: str, label: str) -> float:
+    t = re.sub(r"rs\.?|inr|[\u20B9,%\s]", "", v, flags=re.I)
+    try:
+        return float(t)
+    except ValueError:
+        raise ValueError(f"{label} '{v}' is not a number")
+
+
+def _problems(e: ValidationError) -> str:
+    return "; ".join((str(x["loc"][0]) + ": " if x["loc"] else "") + x["msg"].replace("Value error, ", "") for x in e.errors())[:200]
+
+
+def _item_from_rec(rec: dict) -> ItemIn:
+    if "name" not in rec:
+        raise ValueError("Name is missing")
+    if "sell_price" not in rec:
+        raise ValueError("Selling price is missing")
+    unit = rec.get("unit", "pcs").lower().strip().rstrip(".")
+    unit = UNIT_ALIASES.get(unit, unit) or "pcs"
+    if unit not in UNITS:
+        raise ValueError(f"Unit '{rec['unit']}' is not one of: " + ", ".join(UNITS))
+    stock = _parse_num(rec["stock"], "Stock") if "stock" in rec else 0
+    if unit in WHOLE_UNITS and stock != int(stock):
+        raise ValueError(f"Stock of an item sold in '{unit}' must be a whole number")
+    hsn = re.sub(r"\D", "", rec.get("hsn", ""))
+    return ItemIn(
+        name=rec.get("name", ""), spec=rec.get("spec", ""), brand=rec.get("brand", ""), category=rec.get("category", ""),
+        unit=unit, sell_price=_parse_num(rec["sell_price"], "Selling price"),
+        cost_price=_parse_num(rec["cost_price"], "Buying price") if "cost_price" in rec else 0,
+        gst_rate=_parse_num(rec["gst_rate"], "GST") if "gst_rate" in rec else 18, hsn=hsn,
+        warranty_months=int(_parse_num(rec["warranty_months"], "Warranty")) if "warranty_months" in rec else 0,
+        low_stock=_parse_num(rec["low_stock"], "Low stock") if "low_stock" in rec else 0, opening_stock=stock)
+
+
+def _kind_from_text(t: str) -> str:
+    t = t.lower()
+    for word, k in (("elec", "electrician"), ("contr", "contractor"), ("bus", "business"), ("shop", "business"),
+                    ("dealer", "business"), ("whole", "business")):
+        if word in t:
+            return k
+    return "retail"
+
+
+def _customer_from_rec(rec: dict) -> CustomerIn:
+    if "name" not in rec:
+        raise ValueError("Name is missing")
+    if "phone" not in rec:
+        raise ValueError("Mobile number is missing")
+    return CustomerIn(name=rec.get("name", ""), phone=rec.get("phone", ""), kind=_kind_from_text(rec.get("kind", "")),
+                      address=rec.get("address", ""), gstin=rec.get("gstin", "").upper().replace(" ", ""),
+                      notes=rec.get("notes", ""),
+                      opening_balance=_parse_num(rec["opening_balance"], "Old balance") if "opening_balance" in rec else 0)
+
+
+def plan_import(con, kind: str, recs: list[tuple[int, dict]], update: bool) -> list[dict]:
+    plan, seen = [], set()
+    for rownum, rec in recs:
+        e = {"row": rownum, "action": "error", "label": rec.get("name", ""), "message": "", "rec": rec, "data": None, "id": None}
+        plan.append(e)
+        try:
+            data = _item_from_rec(rec) if kind == "items" else _customer_from_rec(rec)
+            if kind == "items":
+                k = (data.name.lower(), data.spec.lower(), data.brand.lower())
+                ex = con.execute("SELECT id FROM items WHERE lower(name)=? AND lower(spec)=? AND lower(brand)=?", k).fetchone()
+                e["label"] = " ".join(x for x in (data.name, data.spec, data.brand) if x)
+            else:
+                k = data.phone
+                ex = con.execute("SELECT id FROM customers WHERE phone=?", (k,)).fetchone()
+                e["label"] = f"{data.name} ({data.phone})"
+        except ValidationError as ve:
+            e["message"] = _problems(ve)
+            continue
+        except ValueError as ve:
+            e["message"] = str(ve)
+            continue
+        if k in seen:
+            e["message"] = "Repeated in this file"
+            continue
+        seen.add(k)
+        e["data"] = data
+        if ex:
+            e["id"] = ex["id"]
+            e["action"] = "update" if update else "skip"
+            e["message"] = "" if update else "Already exists"
+        else:
+            e["action"] = "new"
+    return plan
+
+
+def apply_import(con, kind: str, plan: list[dict]) -> None:
+    for e in plan:
+        if e["action"] == "new":
+            try:
+                if kind == "items":
+                    _insert_item(con, e["data"])
+                else:
+                    d = e["data"]
+                    con.execute("INSERT INTO customers(name,phone,kind,address,gstin,notes,created_at,opening_balance) VALUES (?,?,?,?,?,?,?,?)",
+                                (d.name, d.phone, d.kind, d.address, d.gstin, d.notes, now_iso(), r2(d.opening_balance)))
+            except HTTPException as he:
+                e["action"], e["message"] = "error", str(he.detail)
+            except sqlite3.IntegrityError:
+                e["action"], e["message"] = "error", "Already exists"
+        elif e["action"] == "update":
+            d, rec = e["data"], e["rec"]
+            if kind == "items":      # only the columns present in the file; stock is never changed here
+                cols = {"category": d.category, "unit": d.unit, "sell_price": r2(d.sell_price), "cost_price": r2(d.cost_price),
+                        "gst_rate": d.gst_rate, "hsn": d.hsn, "warranty_months": d.warranty_months, "low_stock": r3(d.low_stock)}
+                table = "items"
+            else:                    # the old balance is never overwritten by an upload
+                cols = {"name": d.name, "kind": d.kind, "address": d.address, "gstin": d.gstin, "notes": d.notes}
+                table = "customers"
+            cols = {k: v for k, v in cols.items() if k in rec or (k == "kind" and "kind" in rec)}
+            if cols:
+                con.execute(f"UPDATE {table} SET " + ",".join(f"{k}=?" for k in cols) + " WHERE id=?", (*cols.values(), e["id"]))
+
+
+@app.post("/api/import/{kind}", dependencies=OWN)
+async def import_upload(kind: str, request: Request, filename: str = "", commit: bool = False, update: bool = False):
+    if kind not in ("items", "customers"):
+        raise HTTPException(404, "Unknown upload type")
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > IMPORT_MAX_BYTES:
+        raise HTTPException(413, "File is too large (limit 3 MB)")
+    raw = await request.body()
+    if len(raw) > IMPORT_MAX_BYTES:
+        raise HTTPException(413, "File is too large (limit 3 MB)")
+    if not raw:
+        raise HTTPException(422, "No file received")
+    recs = read_records(kind, raw, filename)
+    with db() as con:
+        if commit:
+            con.execute("BEGIN IMMEDIATE")
+        plan = plan_import(con, kind, recs, update)
+        if commit:
+            apply_import(con, kind, plan)
+    count = lambda a: sum(1 for e in plan if e["action"] == a)      # noqa: E731  (after apply, so late errors are counted)
+    return {
+        "committed": commit, "total": len(plan), "new": count("new"), "update": count("update"), "skipped": count("skip"),
+        "error_count": count("error"),
+        "errors": [{"row": e["row"], "label": e["label"], "message": e["message"]} for e in plan if e["action"] == "error"][:100],
+        "preview": [{"row": e["row"], "action": e["action"], "label": e["label"]} for e in plan if e["action"] in ("new", "update")][:8],
+    }
+
+
+@app.get("/api/import/template/{kind}", dependencies=OWN)
+def import_template(kind: str):
+    if kind == "items":
+        rows = [["Name", "Spec", "Brand", "Category", "Unit", "Selling price (with GST)", "Buying price", "GST %", "HSN",
+                 "Warranty (months)", "Low stock alert", "Stock now"],
+                ["FR PVC House Wire", "1.5 sq mm", "Polycab", "Wires & Cables", "m", 26, 22, 18, 8544, 0, 200, 1500],
+                ["MCB Single Pole", "16A C-curve", "Legrand", "Switchgear", "pcs", 175, 140, 18, 8536, 12, 10, 40]]
+    elif kind == "customers":
+        rows = [["Name", "Mobile", "Type", "Address", "GSTIN", "Notes", "Old balance"],
+                ["Ravi Kumar", "9876543210", "Electrician", "Main Road", "", "Pays on the 1st", 12500],
+                ["Sharma Constructions", "9123456780", "Contractor", "Sector 5", "", "", 0]]
+    else:
+        raise HTTPException(404, "Unknown upload type")
+    buf = io.StringIO()
+    csv.writer(buf).writerows(rows)
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="sample-{kind}.csv"'})
 
 
 # ------------------------------------------------------------------ pages
