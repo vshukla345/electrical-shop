@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Document</title>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0; background:#eceff3; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:#111; }
+  .bar { max-width:800px; margin:12px auto 0; padding:0 12px; display:flex; gap:8px; }
+  .bar a, .bar button { border:0; border-radius:8px; padding:10px 16px; font-size:15px; font-weight:600; cursor:pointer; text-decoration:none; background:#c2410c; color:#fff; }
+  .bar a.sec { background:#fff; color:#c2410c; border:1px solid #c2410c; }
+  .sheet { position:relative; max-width:800px; margin:12px auto; background:#fff; padding:28px; border:1px solid #d5dae1; }
+  h1 { margin:0; font-size:24px; } .sub { color:#444; font-size:13.5px; margin-top:2px; }
+  .top { display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; border-bottom:2px solid #111; padding-bottom:12px; }
+  .kind { text-align:right; } .kind b { font-size:18px; letter-spacing:1px; } .kind div { font-size:14px; margin-top:3px; }
+  .party { margin:14px 0; font-size:14px; line-height:1.5; } .party .l { color:#666; font-size:12px; text-transform:uppercase; letter-spacing:.6px; }
+  table { width:100%; border-collapse:collapse; font-size:13.5px; }
+  th { text-align:left; border-top:1px solid #111; border-bottom:1px solid #111; padding:7px 6px; font-size:12px; text-transform:uppercase; }
+  td { padding:7px 6px; border-bottom:1px solid #e3e6ea; vertical-align:top; }
+  .r { text-align:right; } .sm { color:#555; font-size:12px; }
+  .tot { margin-left:auto; width:300px; margin-top:12px; font-size:14px; }
+  .tot div { display:flex; justify-content:space-between; padding:3px 0; }
+  .tot .g { font-size:19px; font-weight:800; border-top:2px solid #111; margin-top:4px; padding-top:7px; }
+  .foot { margin-top:20px; font-size:13px; color:#333; border-top:1px dashed #999; padding-top:10px; }
+  .stamp { position:absolute; top:42%; left:50%; transform:translate(-50%,-50%) rotate(-22deg); font-size:76px; font-weight:900; color:rgba(180,35,24,.16); border:8px solid rgba(180,35,24,.16); padding:0 22px; pointer-events:none; }
+  .msg { max-width:800px; margin:40px auto; padding:0 12px; text-align:center; color:#555; }
+  @media print { body { background:#fff; } .bar { display:none; } .sheet { border:0; margin:0; max-width:none; padding:0; } @page { margin:12mm; } }
+</style>
+</head>
+<body>
+<div class="bar" id="bar" style="display:none"><button onclick="window.print()">Print / Save PDF</button><a class="sec" href="/">Back to shop</a></div>
+<div class="msg" id="msg">Loading...</div>
+<div class="sheet" id="sheet" style="display:none"></div>
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = n => (Math.round(n * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const qty = n => String(Math.round(n * 1000) / 1000);
+const fmt = iso => iso ? new Date(iso + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+
+function gstRows(lines) {
+  const g = {};
+  lines.forEach(l => { (g[l.gst_rate] = g[l.gst_rate] || { taxable: 0, gst: 0 }); g[l.gst_rate].taxable += l.taxable; g[l.gst_rate].gst += l.gst; });
+  return Object.keys(g).sort((a, z) => a - z).filter(k => g[k].gst > 0).map(k => {
+    const half = g[k].gst / 2;
+    return `<div><span>CGST ${k / 2}% on ${money(g[k].taxable)}</span><span>${money(half)}</span></div><div><span>SGST ${k / 2}%</span><span>${money(g[k].gst - half)}</span></div>`;
+  }).join('');
+}
+const head = (s, kindName, rows) => `<div class="top"><div><h1>${esc(s.name)}</h1>
+    ${s.address ? '<div class="sub">' + esc(s.address) + '</div>' : ''}${s.phone ? '<div class="sub">Phone: ' + esc(s.phone) + '</div>' : ''}${s.gstin ? '<div class="sub">GSTIN: ' + esc(s.gstin) + '</div>' : ''}</div>
+    <div class="kind"><b>${kindName}</b>${rows}</div></div>`;
+const party = (label, name, phone, gstin) => `<div class="party"><div class="l">${label}</div>${name ? '<b>' + esc(name) + '</b>' + (phone ? '<br>' + esc(phone) : '') + (gstin ? '<br>GSTIN: ' + esc(gstin) : '') : (phone ? esc(phone) : 'Walk-in customer')}</div>`;
+
+(async () => {
+  const parts = location.pathname.split('/').filter(Boolean);       // ['doc', 'quote' | 'creditnote', id]
+  const kind = parts[1], id = parts[2], msg = document.getElementById('msg');
+  const url = kind === 'quote' ? '/api/quotes/' : '/api/credit-notes/';
+  let r;
+  try { r = await fetch(url + encodeURIComponent(id)); } catch (e) { msg.textContent = 'Could not load the document.'; return; }
+  if (r.status === 401) { msg.innerHTML = 'Please <a href="/">log in</a> first, then open the document again.'; return; }
+  if (!r.ok) { msg.textContent = 'Document not found.'; return; }
+  const d = await r.json(), s = d.shop || {};
+  document.title = d.number;
+  let html;
+  if (kind === 'quote') {
+    const rows = d.lines.map((l, i) => `<tr><td>${i + 1}</td><td><b>${esc(l.name)}</b>${l.spec ? ' - ' + esc(l.spec) : ''}${l.brand ? '<div class="sm">' + esc(l.brand) + '</div>' : ''}</td>
+      <td class="r">${qty(l.qty)} ${esc(l.unit)}</td><td class="r">${money(l.rate)}</td><td class="r">${l.gst_rate}%</td><td class="r">${money(l.line_total)}</td></tr>`).join('');
+    html = `${d.status === 'CANCELLED' ? '<div class="stamp">CANCELLED</div>' : d.expired ? '<div class="stamp">EXPIRED</div>' : ''}
+      ${head(s, 'QUOTATION', `<div>No: <b>${esc(d.number)}</b></div><div>Date: ${fmt(d.quote_date)}</div><div>Valid till: <b>${fmt(d.valid_until)}</b></div>`)}
+      ${party('Prepared for', d.customer_name, d.customer_phone, '')}
+      <table><thead><tr><th>#</th><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">GST</th><th class="r">Amount</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="tot"><div><span>Subtotal</span><span>${money(d.subtotal)}</span></div>${d.discount > 0 ? '<div><span>Discount</span><span>- ' + money(d.discount) + '</span></div>' : ''}
+        <div class="g"><span>Total</span><span>\u20B9 ${money(d.total)}</span></div></div>
+      <div class="sm" style="margin-top:8px">Prices include GST. This is an estimate, not a tax invoice. Prices and stock may change after the date above. ${d.note ? 'Note: ' + esc(d.note) : ''}</div>
+      <div class="foot">${esc(s.footer || '')}</div>`;
+  } else {
+    const rows = d.lines.map((l, i) => `<tr><td>${i + 1}</td><td><b>${esc(l.name)}</b>${l.spec ? ' - ' + esc(l.spec) : ''}${l.brand ? '<div class="sm">' + esc(l.brand) + '</div>' : ''}</td>
+      <td>${esc(l.hsn)}</td><td class="r">${qty(l.qty)} ${esc(l.unit)}</td><td class="r">${l.gst_rate}%</td><td class="r">${money(l.line_total)}</td></tr>`).join('');
+    html = `${head(s, s.gstin ? 'CREDIT NOTE' : 'RETURN NOTE', `<div>No: <b>${esc(d.number)}</b></div><div>Date: ${fmt(d.note_date)}</div><div>Against: ${esc(d.bill_number)}</div>`)}
+      ${party('Issued to', d.customer_name, d.customer_phone, d.customer_gstin)}
+      <table><thead><tr><th>#</th><th>Item returned</th><th>HSN</th><th class="r">Qty</th><th class="r">GST</th><th class="r">Value</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="tot"><div><span>Taxable value</span><span>${money(d.taxable)}</span></div>${gstRows(d.lines)}
+        <div class="g"><span>Credit</span><span>\u20B9 ${money(d.total)}</span></div>
+        ${d.refund > 0 ? '<div><span>Paid back (' + esc(d.mode.toLowerCase()) + ')</span><span>' + money(d.refund) + '</span></div>' : ''}
+        ${d.total - d.refund > 0.004 ? '<div><span>Adjusted in account</span><span>' + money(d.total - d.refund) + '</span></div>' : ''}</div>
+      ${d.reason ? '<div class="sm" style="margin-top:8px">Reason: ' + esc(d.reason) + '</div>' : ''}
+      <div class="foot">${esc(s.footer || '')}</div>`;
+  }
+  document.getElementById('sheet').innerHTML = html;
+  msg.style.display = 'none';
+  document.getElementById('sheet').style.display = '';
+  document.getElementById('bar').style.display = '';
+})();
+</script>
+</body>
+</html>

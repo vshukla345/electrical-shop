@@ -1,0 +1,968 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#7c2d12">
+<title>Shop</title>
+<style>
+  :root { --g:#c2410c; --g2:#7c2d12; --gl:#fff1e6; --bg:#faf6f2; --bd:#e6dccf; --tx:#1d1712; --mu:#6e6257; --red:#c0392b; --ok:#2b9348; --amb:#b7791f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--tx); }
+  button, input, select, textarea { font-family:inherit; }
+  header { background:var(--g2); color:#fff; padding:12px 16px; display:flex; align-items:center; gap:10px; position:sticky; top:0; z-index:5; }
+  header h1 { font-size:18px; margin:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  header button { background:rgba(255,255,255,.18); color:#fff; border:0; border-radius:8px; padding:8px 12px; cursor:pointer; }
+  main { max-width:980px; margin:0 auto; padding:12px; }
+  .tabs { display:flex; gap:6px; margin-bottom:12px; overflow-x:auto; }
+  .tab { flex:1; min-width:78px; padding:10px 8px; border:1px solid var(--bd); background:#fff; border-radius:10px; font-size:15px; cursor:pointer; font-weight:600; white-space:nowrap; }
+  .tab.on { background:var(--g); color:#fff; border-color:var(--g); }
+  .card { background:#fff; border:1px solid var(--bd); border-radius:12px; padding:14px; margin-bottom:10px; }
+  h3 { margin:18px 0 8px; font-size:13px; text-transform:uppercase; letter-spacing:.7px; color:var(--mu); }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-bottom:6px; }
+  .stat { background:#fff; border:1px solid var(--bd); border-radius:12px; padding:10px 12px; }
+  .stat b { display:block; font-size:22px; } .stat span { font-size:12px; color:var(--mu); }
+  .stat.bad b { color:var(--red); } .stat.hot b { color:var(--amb); }
+  button.b, a.b { border:0; border-radius:8px; padding:10px 14px; font-size:14.5px; font-weight:600; cursor:pointer; background:var(--g); color:#fff; text-decoration:none; display:inline-block; text-align:center; }
+  .b.sec { background:#fff; color:var(--g); border:1px solid var(--g); } .b.red { background:#fff; color:var(--red); border:1px solid var(--red); }
+  .b.wa { background:#25a244; } .b.sm { padding:6px 10px; font-size:13px; } .b:disabled { opacity:.5; cursor:not-allowed; } .b.full { width:100%; padding:14px; font-size:17px; }
+  input, select, textarea { padding:10px; border:1px solid var(--bd); border-radius:8px; font-size:15px; background:#fff; color:var(--tx); width:100%; }
+  .fld { margin-bottom:11px; } .lbl { display:block; font-size:13px; font-weight:650; margin-bottom:4px; } .lbl small, small { font-weight:400; color:var(--mu); }
+  .row { display:flex; gap:8px; align-items:center; } .row input { flex:1; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:10px; } .three { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; }
+  .toolbar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; align-items:center; } .toolbar input { flex:1; min-width:150px; }
+  .chips { display:flex; gap:6px; overflow-x:auto; margin-bottom:10px; }
+  .chip { white-space:nowrap; border:1px solid var(--bd); background:#fff; border-radius:20px; padding:7px 13px; font-size:13.5px; cursor:pointer; font-weight:600; }
+  .chip.on { background:var(--g); color:#fff; border-color:var(--g); }
+  .empty { text-align:center; color:var(--mu); padding:22px 0; } .meta { color:var(--mu); font-size:13px; } .err { color:var(--red); font-size:14px; min-height:20px; }
+  .red { color:var(--red); } .ok { color:var(--ok); } .amb { color:var(--amb); }
+  .res { display:flex; justify-content:space-between; gap:10px; width:100%; text-align:left; background:#fff; border:1px solid var(--bd); border-radius:10px; padding:9px 12px; margin-top:6px; cursor:pointer; font-size:15px; }
+  .res:hover:not(:disabled) { background:var(--gl); border-color:var(--g); } .res:disabled { opacity:.55; cursor:not-allowed; }
+  .res small { display:block; } .rr { text-align:right; white-space:nowrap; }
+  .cust { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .line { background:#fff; border:1px solid var(--bd); border-left:5px solid var(--g); border-radius:12px; padding:10px 12px; margin-bottom:8px; }
+  .lt { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; } .lt small { display:block; }
+  .lg { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; align-items:end; margin-top:8px; } .lg label { font-size:12px; color:var(--mu); }
+  .amt { text-align:right; font-weight:800; font-size:17px; padding-bottom:9px; }
+  .lw { color:var(--red); font-size:12.5px; min-height:0; }
+  .sum { display:flex; justify-content:space-between; padding:4px 0; font-size:15px; } .sum.t { font-size:24px; font-weight:800; border-top:2px solid var(--tx); margin-top:6px; padding-top:8px; }
+  .it { background:#fff; border:1px solid var(--bd); border-radius:12px; padding:10px 12px; margin-bottom:8px; display:flex; gap:10px; align-items:center; }
+  .it.low { border-left:6px solid var(--amb); } .it.out { border-left:6px solid var(--red); } .it.off { opacity:.6; }
+  .it .mi { flex:1; min-width:0; } .it .mi .s { color:var(--mu); font-size:13px; margin-top:2px; }
+  .stk { text-align:right; white-space:nowrap; } .stk b { font-size:17px; } .acts { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; margin-top:6px; }
+  .cat { margin:14px 0 6px; font-size:12.5px; font-weight:700; text-transform:uppercase; letter-spacing:.7px; color:var(--g2); }
+  .pill { display:inline-block; border-radius:12px; padding:2px 9px; font-size:12px; font-weight:700; background:var(--gl); color:var(--g2); margin-left:4px; }
+  .pill.bad { background:#fdecea; color:var(--red); } .pill.good { background:#e3f5e8; color:var(--ok); } .pill.warn { background:#fff1d6; color:#9a6200; }
+  .login { max-width:340px; margin:80px auto; background:#fff; padding:24px; border-radius:14px; border:1px solid var(--bd); }
+  .login input { margin:10px 0; padding:12px; font-size:16px; }
+  .ov { position:fixed; inset:0; background:rgba(20,12,5,.55); z-index:20; display:flex; align-items:flex-end; justify-content:center; }
+  .sheet { background:#fff; width:100%; max-width:660px; max-height:92vh; overflow-y:auto; border-radius:18px 18px 0 0; padding:16px; }
+  @media (min-width:700px) { .ov { align-items:center; } .sheet { border-radius:18px; } }
+  .sh { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; } .sh h2 { margin:0; font-size:19px; }
+  .x { background:none; border:0; font-size:26px; cursor:pointer; color:var(--mu); line-height:1; }
+  .led { display:flex; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--bd); font-size:14px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; } th, td { padding:6px; border-bottom:1px solid var(--bd); text-align:left; } th { font-size:12px; text-transform:uppercase; color:var(--mu); } td.r, th.r { text-align:right; }
+  .pill.info { background:#e6f0fb; color:#1f5fa8; }
+  .bar2 { display:flex; gap:8px; flex-wrap:wrap; }
+  .note { background:#fff8ec; border:1px solid #f1d9ae; border-radius:10px; padding:9px 12px; font-size:13.5px; margin-bottom:10px; }
+  video { max-height:60vh; }
+  @media (max-width:560px) { .three { grid-template-columns:1fr; } .it { flex-wrap:wrap; } .acts { justify-content:flex-start; } }
+</style>
+</head>
+<body>
+
+<div id="loginView" class="login" style="display:none">
+  <h2 style="margin:0">Shop login</h2>
+  <input id="pw" type="password" placeholder="Password" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()">
+  <div class="err" id="loginErr"></div>
+  <button class="b full" onclick="login()">Login</button>
+</div>
+
+<div id="appView" style="display:none">
+  <header><h1 id="shopTitle">Shop</h1><button onclick="logout()">Logout</button></header>
+  <main>
+    <div class="tabs" id="tabs"></div>
+    <div id="pane_bill"></div><div id="pane_quotes" style="display:none"></div><div id="pane_stock" style="display:none"></div>
+    <div id="pane_customers" style="display:none"></div><div id="pane_bills" style="display:none"></div>
+    <div id="pane_buying" style="display:none"></div><div id="pane_warranty" style="display:none"></div>
+    <div id="pane_reports" style="display:none"></div><div id="pane_today" style="display:none"></div><div id="pane_settings" style="display:none"></div>
+  </main>
+</div>
+<div id="modal"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rupee = n => '\u20B9' + (Math.round((n || 0) * 100) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const qf = n => String(Math.round((n || 0) * 1000) / 1000);
+const num = v => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+const r2 = n => Math.round(n * 100) / 100;
+const fmt = iso => iso ? new Date(iso + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '-';
+const WHOLE = ['pcs', 'coil', 'box', 'pack', 'set', 'pair', 'roll'];
+const digits = v => { let d = (v || '').replace(/\D/g, ''); if (d.length === 12 && d.startsWith('91')) d = d.slice(2); return d; };
+const PHONE_RE = /^[6-9]\d{9}$/;
+const KINDS = { retail: 'Retail', electrician: 'Electrician', contractor: 'Contractor', business: 'Business' };
+
+let settings = {}, units = [], gstRates = [], allItems = [], tab = 'bill', todayIso = '', role = 'owner', meInfo = {};
+const isOwner = () => role === 'owner';
+const seqs = {};
+const fresh = k => { const n = seqs[k] = (seqs[k] || 0) + 1; return () => seqs[k] === n; };      // a slow answer to an old search must not overwrite a newer one
+const TABS = [['bill', 'New bill', 0], ['quotes', 'Quotes', 0], ['stock', 'Stock', 0], ['customers', 'Customers', 0], ['bills', 'Bills', 0],
+  ['buying', 'Buying', 1], ['warranty', 'Warranty', 0], ['reports', 'Reports', 1], ['today', 'Today', 1], ['settings', 'Settings', 1]];
+const MODES = ['CASH', 'UPI', 'CARD', 'BANK', 'CHEQUE'];
+const modeOpts = sel => MODES.map(m => `<option value="${m}" ${sel === m ? 'selected' : ''}>${m[0] + m.slice(1).toLowerCase()}</option>`).join('');
+let stockFilter = 'all', stockQ = '', custFilter = 'all', custQ = '', billFrom = '', billTo = '', billQ = '', quoteFilter = 'OPEN', quoteQ = '', buyView = 'suppliers', buyQ = '';
+let cart = newCart(), custResults = [], customersCache = [];
+
+function newCart() { return { customer: null, lines: [], discount: '', paid: '', paidTouched: false, mode: 'CASH', note: '', prices: {}, quote_id: null, quote_no: '', qname: '', qphone: '' }; }
+const priceFor = it => cart.prices[it.id] !== undefined ? cart.prices[it.id] : it.sell_price;
+
+async function api(url, opts = {}) {
+  if (opts.body && !opts.raw && typeof opts.body !== 'string') { opts.body = JSON.stringify(opts.body); opts.headers = { 'Content-Type': 'application/json' }; }
+  const r = await fetch(url, opts);
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && url !== '/api/owner/login') { showLogin(); throw new Error('login'); }
+  if (!r.ok) {
+    const d = data.detail;
+    throw new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map(e => (e.msg || '').replace('Value error, ', '')).join('. ') : 'Invalid input');
+  }
+  return data;
+}
+const show = id => ['loginView', 'appView'].forEach(v => $(v).style.display = v === id ? '' : 'none');
+function showLogin() { show('loginView'); }
+async function login() { $('loginErr').textContent = ''; try { await api('/api/owner/login', { method: 'POST', body: { password: $('pw').value } }); $('pw').value = ''; start(); } catch (e) { $('loginErr').textContent = e.message; } }
+async function logout() { await api('/api/owner/logout', { method: 'POST' }).catch(() => {}); showLogin(); }
+
+function openModal(title, html) {
+  $('modal').innerHTML = `<div class="ov" onclick="if(event.target===this)closeModal()"><div class="sheet"><div class="sh"><h2>${esc(title)}</h2><button class="x" onclick="closeModal()">\u00D7</button></div>${html}</div></div>`;
+}
+function closeModal() { stopScan(); $('modal').innerHTML = ''; }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+const waLink = (phone, text) => 'https://wa.me/91' + phone + '?text=' + encodeURIComponent(text);
+
+// ---------------------------------------------------------------- start
+async function start() {
+  let me;
+  try { me = await api('/api/owner/me'); } catch (e) { return; }
+  meInfo = me; role = me.role; settings = me.settings; units = me.units; gstRates = me.gst_rates; todayIso = me.today;
+  $('shopTitle').textContent = settings.name + (isOwner() ? '' : ' (counter)'); document.title = settings.name;
+  $('tabs').innerHTML = TABS.filter(t => isOwner() || !t[2]).map(t => `<button class="tab" data-tab="${t[0]}" onclick="showTab('${t[0]}')">${t[1]}</button>`).join('');
+  show('appView');
+  await loadItems();
+  billFrom = todayIso.slice(0, 8) + '01'; billTo = todayIso;
+  cart = newCart(); billShell(); showTab('bill');
+}
+async function loadItems() {
+  allItems = await api('/api/items?include_inactive=true');
+  cart.lines.forEach(l => { l.item = allItems.find(i => i.id === l.item.id) || l.item; });
+  if (tab === 'bill' && cart.lines.length && $('cartBox')) renderCart();
+}
+
+function showTab(t) {
+  tab = t;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  TABS.forEach(x => $('pane_' + x[0]).style.display = x[0] === t ? '' : 'none');
+  ({ quotes: renderQuotes, stock: renderStock, customers: renderCustomers, bills: renderBills, buying: renderBuying, warranty: renderWarranty,
+     reports: renderReports, today: renderToday, settings: renderSettings }[t] || (() => {}))();
+}
+
+// ============================================================ NEW BILL
+function billShell() {
+  $('pane_bill').innerHTML = `<div class="card" id="custBox"></div>
+    <div class="card"><div class="row"><input id="itemQ" placeholder="Search item, or scan a barcode..." autocomplete="off" oninput="itemSearch()" onkeydown="itemKey(event)">${canScan() ? '<button class="b sec" onclick="startScan()">Scan</button>' : ''}</div><div id="itemRes"></div></div>
+    <div id="cartBox"></div>`;
+  renderCust(); renderCart();
+}
+function renderCust() {
+  const c = cart.customer;
+  $('custBox').innerHTML = c
+    ? `<div class="cust"><div><b>${esc(c.name)}</b><span class="pill">${esc(KINDS[c.kind] || c.kind)}</span><div class="meta">${esc(c.phone)}${c.balance > 0.004 ? ` \u00B7 already owes <b class="red">${rupee(c.balance)}</b>` : ''}${Object.keys(cart.prices).length ? ` \u00B7 <span class="pill good">${Object.keys(cart.prices).length} special rates</span>` : ''}</div></div><button class="b sec sm" onclick="pickCust(null)">Change</button></div>`
+    : `<span class="lbl">Customer <small>- walk-in is fine for a cash sale. Pick a customer to put a bill on credit.</small></span>
+       <div class="row"><input id="cust_search" placeholder="Search name or mobile..." autocomplete="off" oninput="custSearch()"><button class="b sec" onclick="customerForm(0,true)">+ New</button></div><div id="custRes"></div>`;
+}
+async function custSearch() {
+  const q = $('cust_search').value.trim();
+  if (!q) { $('custRes').innerHTML = ''; return; }
+  try { custResults = (await api('/api/customers?q=' + encodeURIComponent(q))).slice(0, 6); } catch (e) { return; }
+  $('custRes').innerHTML = custResults.map(c => `<button class="res" onclick="pickCust(${c.id})"><span><b>${esc(c.name)}</b><small>${esc(c.phone)} \u00B7 ${esc(KINDS[c.kind] || c.kind)}</small></span><span class="rr ${c.balance > 0.004 ? 'red' : ''}">${c.balance > 0.004 ? 'owes ' + rupee(c.balance) : ''}</span></button>`).join('') || '<div class="empty">No customer found</div>';
+}
+async function pickCust(id) {
+  cart.customer = id ? custResults.find(c => c.id === id) || null : null;
+  cart.prices = {};
+  if (cart.customer) { try { (await api(`/api/customers/${cart.customer.id}/prices`)).forEach(p => { cart.prices[p.item_id] = p.price; }); } catch (e) {} }
+  cart.lines.forEach(l => { if (l.auto) l.rate = String(priceFor(l.item)); });      // lines whose rate was not typed by hand follow the customer's special rate
+  renderCust(); if (cart.lines.length) renderCart();
+}
+function itemMatches(q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  return allItems.filter(i => i.active && words.every(w => (i.name + ' ' + i.spec + ' ' + i.brand + ' ' + i.category + ' ' + i.hsn + ' ' + i.barcode).toLowerCase().includes(w))).slice(0, 8);
+}
+function itemSearch() {
+  const q = $('itemQ').value, r = itemMatches(q);
+  $('itemRes').innerHTML = r.map(i => `<button class="res" ${i.stock <= 0 ? 'disabled' : ''} onclick="addLine(${i.id})"><span><b>${esc(i.name)}</b> ${esc(i.spec)}<small>${esc(i.brand)}</small></span><span class="rr">${rupee(i.sell_price)} / ${esc(i.unit)}<small class="${i.stock <= 0 ? 'red' : ''}">${i.stock <= 0 ? 'Out of stock' : qf(i.stock) + ' in stock'}</small></span></button>`).join('')
+    || (q.trim() ? '<div class="empty">No matching item. Add it in the Stock tab.</div>' : '');
+}
+function itemKey(e) {
+  if (e.key !== 'Enter') return;
+  const typed = $('itemQ').value.trim().toLowerCase();
+  const bc = typed ? allItems.find(i => i.active && i.barcode && i.barcode.toLowerCase() === typed) : null;     // a USB scanner types the number and presses Enter
+  if (bc) { if (bc.stock > 0) addLine(bc.id); else $('itemRes').innerHTML = `<div class="empty red">${esc(bc.name)} is out of stock</div>`; return; }
+  const first = itemMatches($('itemQ').value).find(i => i.stock > 0);
+  if (first) addLine(first.id);
+}
+function addLine(id) {
+  const it = allItems.find(i => i.id === id); if (!it) return;
+  const ex = cart.lines.find(l => l.item.id === id && !l.serial);
+  if (ex) ex.qty = qf(num(ex.qty) + 1); else cart.lines.push({ item: it, qty: '1', rate: String(priceFor(it)), serial: '', auto: true });
+  $('itemQ').value = ''; $('itemRes').innerHTML = '';
+  renderCart(); $('itemQ').focus();
+}
+function rmLine(i) { cart.lines.splice(i, 1); renderCart(); }
+function setLine(i, k, v) { cart.lines[i][k] = v; if (k === 'rate') cart.lines[i].auto = false; updateTotals(); }
+function setCart(k, v) { cart[k] = v; if (k === 'paid') cart.paidTouched = true; updateTotals(); }
+function fullPaid() { cart.paidTouched = false; cart.paid = ''; updateTotals(); }
+function allCredit() { cart.paidTouched = true; cart.paid = '0'; updateTotals(); }
+
+function renderCart() {
+  if (!cart.lines.length) {
+    $('cartBox').innerHTML = '<div class="empty card">Search an item above and tap it to add it to the bill.</div>'; return;
+  }
+  const lines = cart.lines.map((l, i) => {
+    const it = l.item, step = WHOLE.includes(it.unit) ? '1' : 'any';
+    return `<div class="line"><div class="lt"><div><b>${esc(it.name)}</b> ${esc(it.spec)}${l.auto && cart.prices[it.id] !== undefined ? '<span class="pill good">special rate</span>' : ''}<small>${esc(it.brand)} \u00B7 ${qf(it.stock)} ${esc(it.unit)} in stock</small></div><button class="x" onclick="rmLine(${i})" aria-label="Remove">\u00D7</button></div>
+      <div class="lg"><label>Qty (${esc(it.unit)})<input type="number" inputmode="decimal" min="0" step="${step}" value="${esc(l.qty)}" oninput="setLine(${i},'qty',this.value)"></label>
+      <label>Rate incl. GST<input type="number" inputmode="decimal" min="0" step="any" value="${esc(l.rate)}" oninput="setLine(${i},'rate',this.value)"></label>
+      <div class="amt" id="la_${i}"></div></div>
+      <div class="lw" id="lw_${i}"></div>
+      ${it.warranty_months > 0 ? `<input style="margin-top:6px" placeholder="Serial number (${it.warranty_months} months warranty)" value="${esc(l.serial)}" oninput="setLine(${i},'serial',this.value)">` : ''}</div>`;
+  }).join('');
+  $('cartBox').innerHTML = (cart.quote_id ? `<div class="note">Making a bill from quotation <b>${esc(cart.quote_no)}</b>. Check the items and rates, then create the bill.</div>` : '') + lines + `<div class="card">
+    <div class="sum"><span>Subtotal</span><span id="t_sub"></span></div>
+    <div class="sum"><span>Discount (\u20B9)</span><span style="width:120px"><input id="c_disc" type="number" inputmode="decimal" min="0" step="any" value="${esc(cart.discount)}" oninput="setCart('discount',this.value)"></span></div>
+    <div class="sum t"><span>Total</span><span id="t_total"></span></div>
+    <div class="meta" style="margin-bottom:8px">GST is included in the prices.</div>
+    <div class="two"><div class="fld"><span class="lbl">Paid now (\u20B9)</span><input id="c_paid" type="number" inputmode="decimal" min="0" step="any" value="${esc(cart.paid)}" oninput="setCart('paid',this.value)"></div>
+      <div class="fld"><span class="lbl">Payment mode</span><select id="c_mode" onchange="setCart('mode',this.value)">${['CASH', 'UPI', 'CARD', 'BANK', 'CHEQUE'].map(m => `<option value="${m}" ${cart.mode === m ? 'selected' : ''}>${m[0] + m.slice(1).toLowerCase()}</option>`).join('')}</select></div></div>
+    <div class="row" style="margin-bottom:8px"><button class="b sec sm" onclick="fullPaid()">Fully paid</button><button class="b sec sm" onclick="allCredit()">All on credit</button><span class="meta" id="t_bal" style="flex:1;text-align:right"></span></div>
+    <div class="fld"><input id="c_note" placeholder="Note (optional)" maxlength="200" value="${esc(cart.note)}" oninput="setCart('note',this.value)"></div>
+    <div class="err" id="t_err"></div>
+    <button class="b full" id="billBtn" onclick="submitBill()">Create bill</button>
+    ${cart.customer ? '' : `<div class="two" style="margin-top:12px"><div class="fld"><input id="q_name" placeholder="Name (quotation only)" maxlength="80" value="${esc(cart.qname)}" oninput="cart.qname=this.value"></div><div class="fld"><input id="q_phone" placeholder="Mobile (optional)" inputmode="numeric" maxlength="14" value="${esc(cart.qphone)}" oninput="cart.qphone=this.value"></div></div>`}
+    <div class="row" style="margin-top:${cart.customer ? 8 : 0}px"><button class="b sec" style="flex:1" onclick="submitQuote()">Save as quotation</button><button class="b sec" onclick="clearCart()">Clear</button></div></div>`;
+  updateTotals();
+}
+function clearCart() { cart = newCart(); billShell(); }
+function cartCalc() {
+  let sub = 0;
+  cart.lines.forEach(l => { sub += r2(num(l.qty) * num(l.rate)); });
+  sub = r2(sub);
+  const disc = r2(num(cart.discount)), total = r2(Math.max(0, sub - disc));
+  const paid = cart.paidTouched ? r2(num(cart.paid)) : total;
+  return { sub, disc, total, paid };
+}
+function updateTotals() {
+  if (!cart.lines.length || !$('t_sub')) return;
+  const c = cartCalc();
+  cart.lines.forEach((l, i) => {
+    $('la_' + i).textContent = rupee(num(l.qty) * num(l.rate));
+    const need = cart.lines.filter(x => x.item.id === l.item.id).reduce((s, x) => s + num(x.qty), 0);
+    const par = l.item.parent_id ? allItems.find(p => p.id === l.item.parent_id) : null;
+    $('lw_' + i).innerHTML = need > l.item.stock
+      ? `Only ${esc(qf(l.item.stock))} ${esc(l.item.unit)} in stock` + (par && par.stock >= 1 ? ` <button class="b sm sec" onclick="openPack(${l.item.id},1)">Open 1 ${esc(par.unit)} (+${esc(qf(l.item.parent_qty))} ${esc(l.item.unit)})</button>` : '') : '';
+  });
+  $('t_sub').textContent = rupee(c.sub); $('t_total').textContent = rupee(c.total);
+  if (!cart.paidTouched && document.activeElement !== $('c_paid')) $('c_paid').value = c.total ? String(c.total) : '';
+  const bal = r2(c.total - c.paid);
+  $('t_bal').textContent = bal > 0.004 ? `On credit: ${rupee(bal)}` : '';
+  let err = '';
+  if (cart.lines.some(l => num(l.qty) <= 0)) err = 'Enter a quantity for every item.';
+  else if (cart.lines.some((l, i) => $('lw_' + i).textContent)) err = 'Not enough stock for an item.';
+  else if (c.disc > c.sub) err = 'Discount is more than the bill amount.';
+  else if (c.paid > c.total) err = 'Paid is more than the total.';
+  else if (!cart.customer && bal > 0.004) err = 'A walk-in sale must be paid in full. Pick a customer to put the rest on credit.';
+  $('t_err').textContent = err; $('billBtn').disabled = !!err;
+}
+async function submitBill() {
+  const c = cartCalc(), btn = $('billBtn'); btn.disabled = true;
+  try {
+    const b = await api('/api/bills', { method: 'POST', body: {
+      customer_id: cart.customer ? cart.customer.id : null,
+      lines: cart.lines.map(l => ({ item_id: l.item.id, qty: num(l.qty), rate: num(l.rate), serial: l.serial || '' })),
+      discount: c.disc, paid: c.paid, mode: cart.mode, note: cart.note, quote_id: cart.quote_id || null } });
+    await loadItems(); cart = newCart(); billShell();
+    openModal('Bill ' + b.number, `<div class="sum t"><span>Total</span><span>${rupee(b.total)}</span></div>
+      <div class="meta">Paid ${rupee(b.paid)} (${esc(b.mode.toLowerCase())})${b.balance > 0.004 ? ` \u00B7 <b class="red">on credit ${rupee(b.balance)}</b>` : ''}</div>
+      <div class="row" style="margin-top:14px;flex-wrap:wrap"><a class="b" href="/invoice/${b.id}" target="_blank" rel="noopener">Print invoice</a>
+      ${b.customer_phone ? `<a class="b wa" target="_blank" rel="noopener" href="${esc(waLink(b.customer_phone, shareText(b)))}">WhatsApp</a>` : ''}
+      <button class="b sec" onclick="closeModal()">New bill</button></div>`);
+  } catch (e) { $('t_err').textContent = e.message; btn.disabled = false; }
+}
+function shareText(b) {
+  return `Hello ${b.customer_name}, thank you for shopping at ${settings.name}. Bill ${b.number} dated ${fmt(b.bill_date)}: total ${rupee(b.total)}, paid ${rupee(b.paid)}` + (b.balance > 0.004 ? `, balance ${rupee(b.balance)}.` : '.');
+}
+
+async function submitQuote() {
+  if (!cart.lines.length) return;
+  const c = cartCalc(), qphone = digits(cart.qphone || '');
+  if (cart.lines.some(l => num(l.qty) <= 0)) { $('t_err').textContent = 'Enter a quantity for every item.'; return; }
+  if (!cart.customer && qphone && !PHONE_RE.test(qphone)) { $('t_err').textContent = 'Enter a valid 10-digit mobile number, or leave it blank.'; return; }
+  try {
+    const q = await api('/api/quotes', { method: 'POST', body: {
+      customer_id: cart.customer ? cart.customer.id : null, customer_name: cart.customer ? '' : (cart.qname || ''), customer_phone: cart.customer ? '' : qphone,
+      lines: cart.lines.map(l => ({ item_id: l.item.id, qty: num(l.qty), rate: num(l.rate) })), discount: c.disc, note: cart.note } });
+    cart = newCart(); billShell(); quoteDone(q);
+  } catch (e) { $('t_err').textContent = e.message; }
+}
+function quoteText(q) {
+  return `Hello${q.customer_name ? ' ' + q.customer_name : ''}, quotation ${q.number} from ${settings.name}: total ${rupee(q.total)} (GST included), valid till ${fmt(q.valid_until)}.`;
+}
+function quoteDone(q) {
+  openModal('Quotation ' + q.number, `<div class="sum t"><span>Total</span><span>${rupee(q.total)}</span></div><div class="meta">Valid till ${fmt(q.valid_until)} \u00B7 prices include GST</div>
+    <div class="row" style="margin-top:14px;flex-wrap:wrap"><a class="b" href="/doc/quote/${q.id}" target="_blank" rel="noopener">Print</a>
+    ${q.customer_phone ? `<a class="b wa" target="_blank" rel="noopener" href="${esc(waLink(q.customer_phone, quoteText(q)))}">WhatsApp</a>` : ''}
+    <button class="b sec" onclick="closeModal()">Close</button></div>`);
+}
+
+// camera barcode scan - only where the browser supports it (Chrome on Android, recent desktop Chrome/Edge); a USB scanner works everywhere
+let scanStream = null, scanTimer = null;
+function canScan() { return typeof window !== 'undefined' && 'BarcodeDetector' in window && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia); }
+async function startScan() {
+  openModal('Scan a barcode', '<video id="scanVid" playsinline muted style="width:100%;border-radius:10px;background:#000"></video><div class="meta" id="scanMsg" style="margin-top:8px">Point the camera at the barcode on the pack.</div><button class="b sec full" style="margin-top:10px;padding:10px" onclick="closeModal()">Done</button>');
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const v = $('scanVid'); v.srcObject = scanStream; await v.play();
+    const det = new BarcodeDetector(); let last = '', lastAt = 0;
+    scanTimer = setInterval(async () => {
+      try {
+        const found = await det.detect(v); if (!found.length) return;
+        const code = found[0].rawValue, now = Date.now();
+        if (code === last && now - lastAt < 2500) return;
+        last = code; lastAt = now;
+        const it = allItems.find(i => i.active && i.barcode === code), m = $('scanMsg');
+        if (!m) return;
+        if (!it) { m.innerHTML = `<span class="red">No item has the barcode ${esc(code)}</span>`; return; }
+        if (it.stock <= 0) { m.innerHTML = `<span class="red">${esc(it.name)} is out of stock</span>`; return; }
+        addLine(it.id); m.innerHTML = `<span class="ok">Added ${esc(it.name)} ${esc(it.spec)}</span> - scan the next one, or press Done`;
+        if (navigator.vibrate) navigator.vibrate(60);
+      } catch (e) {}
+    }, 400);
+  } catch (e) { const m = $('scanMsg'); if (m) m.textContent = 'Could not open the camera: ' + e.message; }
+}
+function stopScan() { if (scanTimer) { clearInterval(scanTimer); scanTimer = null; } if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; } }
+
+// ================================================================ STOCK
+function setStockQ(v) { stockQ = v; drawStock(); }
+function setStockFilter(k) { stockFilter = k; renderStock(); }
+function setCustQ(v) { custQ = v; drawCustomers(); }
+function setCustFilter(k) { custFilter = k; renderCustomers(); }
+function setBill(k, v) { if (k === 'from') billFrom = v; else if (k === 'to') billTo = v; else billQ = v; drawBills(); }
+function renderStock() {
+  const cats = [...new Set(allItems.map(i => i.category).filter(Boolean))].sort();
+  $('pane_stock').innerHTML = `<div class="toolbar"><input id="st_q" placeholder="Search stock..." value="${esc(stockQ)}" oninput="setStockQ(this.value)">${isOwner() ? `<button class="b" onclick="itemForm(0)">+ Add item</button><button class="b sec" onclick="importForm('items')">Upload from Excel</button>` : ''}</div>
+    <datalist id="catList">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+    <div class="chips">${[['all', 'All'], ['low', 'Low stock'], ['out', 'Out of stock'], ['inactive', 'Inactive']].map(([k, n]) => `<button class="chip ${stockFilter === k ? 'on' : ''}" onclick="setStockFilter('${k}')">${n}</button>`).join('')}</div>
+    <div id="stockList"></div>`;
+  drawStock();
+}
+function drawStock() {
+  const words = stockQ.toLowerCase().split(/\s+/).filter(Boolean);
+  let list = allItems.filter(i => words.every(w => (i.name + ' ' + i.spec + ' ' + i.brand + ' ' + i.category + ' ' + i.hsn + ' ' + i.barcode).toLowerCase().includes(w)));
+  list = list.filter(i => stockFilter === 'inactive' ? !i.active : i.active && (stockFilter === 'low' ? i.low : stockFilter === 'out' ? i.out : true));
+  if (!allItems.length) {
+    $('stockList').innerHTML = isOwner() ? `<div class="card empty">No items yet.<br><br><button class="b" onclick="loadSample()">Load sample electrical items</button><div class="meta" style="margin-top:8px">About 45 common items (wire, MCB, switches, lights, fans, automation parts). Check the prices and GST before you use them.</div></div>` : '<div class="card empty">No items yet. Ask the owner to add them.</div>'; return;
+  }
+  let html = '', cat = null;
+  list.forEach(i => {
+    if (i.category !== cat) { cat = i.category; html += `<div class="cat">${esc(cat || 'Other')}</div>`; }
+    html += `<div class="it ${!i.active ? 'off' : i.out ? 'out' : i.low ? 'low' : ''}"><div class="mi"><b>${esc(i.name)}</b> ${esc(i.spec)}<div class="s">${esc(i.brand)}${i.warranty_months ? ` \u00B7 ${i.warranty_months} mo warranty` : ''}${i.barcode ? ` \u00B7 ${esc(i.barcode)}` : ''}</div></div>
+      <div class="stk"><b class="${i.out ? 'red' : i.low ? 'amb' : ''}">${qf(i.stock)} ${esc(i.unit)}</b><div class="meta">${rupee(i.sell_price)} \u00B7 GST ${i.gst_rate}%</div>
+      ${isOwner() ? `<div class="acts">${i.parent_id ? `<button class="b sm sec" onclick="openPackForm(${i.id})">Open pack</button>` : ''}<button class="b sm" onclick="stockForm(${i.id})">+ Stock</button><button class="b sm sec" onclick="itemForm(${i.id})">Edit</button></div>` : ''}</div></div>`;
+  });
+  $('stockList').innerHTML = html || '<div class="empty">Nothing matches.</div>';
+}
+async function loadSample() {
+  try { const r = await api('/api/items/load-sample', { method: 'POST' }); await loadItems(); renderStock(); } catch (e) { alert(e.message); }
+}
+function packSection(id, i) {
+  if (id && allItems.some(x => x.parent_id === id)) return '<div class="meta" style="margin-bottom:10px">Other items (like loose metres) are cut from this pack.</div>';
+  const opts = allItems.filter(x => x.id !== id && !x.parent_id).map(x => `<option value="${x.id}" ${i.parent_id === x.id ? 'selected' : ''}>${esc(x.name)} ${esc(x.spec)} ${esc(x.brand)} (${esc(x.unit)})</option>`).join('');
+  return `<div class="card" style="background:#fffaf5"><span class="lbl">Cut from a bigger pack? <small>(optional - e.g. loose metres cut from a coil)</small></span>
+    <div class="two"><div class="fld"><select id="i_parent"><option value="">No - it is not cut from anything</option>${opts}</select></div>
+    <div class="fld"><input id="i_pq" type="number" inputmode="decimal" min="0" step="any" placeholder="Units of this item in one pack, e.g. 90" value="${i.parent_qty || ''}"></div></div></div>`;
+}
+function itemForm(id) {
+  const i = id ? allItems.find(x => x.id === id) : { name: '', spec: '', brand: '', category: '', unit: 'pcs', sell_price: '', cost_price: '', gst_rate: 18, hsn: '', warranty_months: 0, low_stock: 0, active: true, barcode: '' };
+  openModal(id ? 'Edit item' : 'Add item', `
+    <div class="fld"><span class="lbl">Item name</span><input id="i_name" value="${esc(i.name)}" placeholder="e.g. MCB Single Pole" maxlength="100"></div>
+    <div class="two"><div class="fld"><span class="lbl">Spec / size</span><input id="i_spec" value="${esc(i.spec)}" placeholder="e.g. 16A C-curve" maxlength="80"></div>
+      <div class="fld"><span class="lbl">Brand</span><input id="i_brand" value="${esc(i.brand)}" maxlength="60"></div></div>
+    <div class="two"><div class="fld"><span class="lbl">Category</span><input id="i_cat" list="catList" value="${esc(i.category)}" maxlength="60"></div>
+      <div class="fld"><span class="lbl">Sold by</span><select id="i_unit">${units.map(u => `<option ${i.unit === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div></div>
+    <div class="three"><div class="fld"><span class="lbl">Selling price <small>(with GST)</small></span><input id="i_sell" type="number" inputmode="decimal" min="0" step="any" value="${esc(i.sell_price)}"></div>
+      <div class="fld"><span class="lbl">Buying price</span><input id="i_cost" type="number" inputmode="decimal" min="0" step="any" value="${esc(i.cost_price)}"></div>
+      <div class="fld"><span class="lbl">GST %</span><select id="i_gst">${gstRates.map(g => `<option ${i.gst_rate === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div></div>
+    <div class="three"><div class="fld"><span class="lbl">HSN code</span><input id="i_hsn" value="${esc(i.hsn)}" maxlength="8" inputmode="numeric"></div>
+      <div class="fld"><span class="lbl">Warranty <small>(months)</small></span><input id="i_war" type="number" min="0" max="120" value="${esc(i.warranty_months)}"></div>
+      <div class="fld"><span class="lbl">Low-stock alert at</span><input id="i_low" type="number" inputmode="decimal" min="0" step="any" value="${esc(i.low_stock)}"></div></div>
+    <div class="fld"><span class="lbl">Barcode <small>(optional - type or scan the number printed on the pack)</small></span><input id="i_barcode" value="${esc(i.barcode)}" maxlength="40" autocomplete="off"></div>
+    ${packSection(id, i)}
+    ${id ? `<label class="row" style="margin-bottom:10px"><input type="checkbox" id="i_active" style="width:auto" ${i.active ? 'checked' : ''}> Item is on sale <small>(untick to hide it from billing)</small></label>`
+         : `<div class="fld"><span class="lbl">Stock you have now</span><input id="i_open" type="number" inputmode="decimal" min="0" step="any" value="0"></div>`}
+    <div class="err" id="i_err"></div>
+    <div class="row"><button class="b" style="flex:1" onclick="saveItem(${id})">Save</button>${id ? `<button class="b red" onclick="deleteItem(${id})">Delete</button>` : ''}</div>`);
+}
+async function saveItem(id) {
+  const body = { name: $('i_name').value, spec: $('i_spec').value, brand: $('i_brand').value, category: $('i_cat').value, unit: $('i_unit').value,
+    sell_price: num($('i_sell').value), cost_price: num($('i_cost').value), gst_rate: num($('i_gst').value), hsn: $('i_hsn').value.trim(),
+    warranty_months: parseInt($('i_war').value) || 0, low_stock: num($('i_low').value), barcode: $('i_barcode').value.trim() };
+  if ($('i_parent')) { body.parent_id = $('i_parent').value ? parseInt($('i_parent').value) : null; body.parent_qty = body.parent_id ? num($('i_pq').value) : 0; }
+  if (id) body.active = $('i_active').checked; else body.opening_stock = num($('i_open').value);
+  try { await api(id ? '/api/items/' + id : '/api/items', { method: id ? 'PATCH' : 'POST', body }); await loadItems(); closeModal(); renderStock(); }
+  catch (e) { $('i_err').textContent = e.message; }
+}
+async function deleteItem(id) {
+  if (!confirm('Delete this item?')) return;
+  try { await api('/api/items/' + id, { method: 'DELETE' }); await loadItems(); closeModal(); renderStock(); } catch (e) { $('i_err').textContent = e.message; }
+}
+async function stockForm(id) {
+  const i = allItems.find(x => x.id === id);
+  let moves = []; try { moves = await api(`/api/items/${id}/moves`); } catch (e) {}
+  const RS = { SALE: 'Sold', PURCHASE: 'Bought', ADJUST: 'Correction', OPENING: 'Opening', CANCEL: 'Bill cancelled', OPEN: 'Pack opened', RETURN: 'Customer return', PURCHASE_CANCEL: 'Purchase cancelled' };
+  openModal('Stock: ' + i.name + (i.spec ? ' ' + i.spec : ''), `
+    <div class="meta">Now in stock: <b>${qf(i.stock)} ${esc(i.unit)}</b></div>
+    <div class="two" style="margin-top:10px"><div class="fld"><span class="lbl">What happened</span><select id="s_reason" onchange="$('s_costBox').style.display=this.value==='PURCHASE'?'':'none'"><option value="PURCHASE">Bought / received stock (+)</option><option value="ADJUST">Correction, damage, count (+ or -)</option></select></div>
+      <div class="fld"><span class="lbl">Quantity (${esc(i.unit)})</span><input id="s_qty" type="number" inputmode="decimal" step="${WHOLE.includes(i.unit) ? '1' : 'any'}"></div></div>
+    <div class="fld" id="s_costBox"><span class="lbl">Buying price now <small>(optional, updates the item)</small></span><input id="s_cost" type="number" inputmode="decimal" min="0" step="any" value="${esc(i.cost_price)}"></div>
+    <div class="fld"><input id="s_note" placeholder="Note (supplier, reason...)" maxlength="120"></div>
+    <div class="err" id="s_err"></div><button class="b full" onclick="saveStock(${id})">Save</button>
+    <h3>Recent movement</h3>${moves.slice(0, 12).map(m => `<div class="led"><span>${esc(RS[m.reason] || m.reason)} ${esc(m.ref)} <small>${esc(m.created_at.slice(0, 10))}</small></span><b class="${m.qty < 0 ? 'red' : 'ok'}">${m.qty > 0 ? '+' : ''}${qf(m.qty)}</b></div>`).join('') || '<div class="meta">None yet.</div>'}`);
+}
+async function saveStock(id) {
+  const reason = $('s_reason').value, body = { qty: num($('s_qty').value), reason, note: $('s_note').value };
+  if (reason === 'PURCHASE' && $('s_cost').value !== '') body.cost_price = num($('s_cost').value);
+  try { await api(`/api/items/${id}/stock`, { method: 'POST', body }); await loadItems(); closeModal(); if (tab === 'today') renderToday(); else renderStock(); }
+  catch (e) { $('s_err').textContent = e.message; }
+}
+
+async function openPack(id, n) {
+  try { await api(`/api/items/${id}/open`, { method: 'POST', body: { packs: n } }); await loadItems(); if (tab === 'stock') renderStock(); else if (tab === 'today') renderToday(); }
+  catch (e) { alert(e.message); }
+}
+function openPackForm(id) {
+  const i = allItems.find(x => x.id === id), p = allItems.find(x => x.id === i.parent_id);
+  if (!p) return;
+  openModal('Open pack: ' + i.name + ' ' + i.spec, `<div class="meta">${esc(p.name)} ${esc(p.spec)}: <b>${qf(p.stock)} ${esc(p.unit)}</b> in stock. One ${esc(p.unit)} gives <b>${qf(i.parent_qty)} ${esc(i.unit)}</b>.<br>${esc(i.name)} ${esc(i.spec)} now: <b>${qf(i.stock)} ${esc(i.unit)}</b>.</div>
+    <div class="fld" style="margin-top:10px"><span class="lbl">How many ${esc(p.unit)} to open?</span><input id="op_n" type="number" min="1" step="1" value="1"></div>
+    <div class="err" id="op_err"></div><button class="b full" onclick="doOpenPack(${id})">Open</button>`);
+}
+async function doOpenPack(id) {
+  try { await api(`/api/items/${id}/open`, { method: 'POST', body: { packs: parseInt($('op_n').value) || 0 } }); await loadItems(); closeModal(); if (tab === 'stock') renderStock(); else if (tab === 'today') renderToday(); }
+  catch (e) { $('op_err').textContent = e.message; }
+}
+
+// ============================================================ UPLOAD
+let importBytes = null, importName = '', importKind = '';
+function importForm(kind) {
+  importKind = kind; importBytes = null; importName = '';
+  const what = kind === 'items' ? 'items' : 'customers';
+  openModal(kind === 'items' ? 'Upload items from Excel' : 'Upload customers from Excel', `
+    <div class="meta"><b>1.</b> Download the sample file and put your ${what} in it (or copy your own sheet into it).<br><b>2.</b> Choose the file - Excel (.xlsx) or CSV.<br><b>3.</b> Check the preview, then press Import. Nothing is saved before that.</div>
+    <div class="row" style="margin:10px 0"><a class="b sec" href="/api/import/template/${kind}">Download sample file</a></div>
+    <div class="fld"><input type="file" id="imp_file" accept=".csv,.xlsx" onchange="importPick(this)"></div>
+    <label class="row" style="margin-bottom:8px"><input type="checkbox" id="imp_upd" style="width:auto" onchange="if(importBytes)importRun(false)"> ${kind === 'items' ? 'Update the price, GST etc. of items that already exist <small>(stock is never changed by an upload)</small>' : 'Update the name, address etc. of customers that already exist <small>(old balance is never changed)</small>'}</label>
+    <div class="err" id="imp_err"></div><div id="imp_res"></div>`);
+}
+async function importPick(input) {
+  const f = input.files && input.files[0]; if (!f) return;
+  $('imp_err').textContent = ''; $('imp_res').innerHTML = '';
+  if (f.size > 3000000) { $('imp_err').textContent = 'File is too large (limit 3 MB).'; return; }
+  importName = f.name; importBytes = new Uint8Array(await f.arrayBuffer());
+  importRun(false);
+}
+async function importRun(commit) {
+  $('imp_err').textContent = ''; if (!commit) $('imp_res').innerHTML = '<div class="meta">Checking the file...</div>';
+  let r;
+  try {
+    r = await api(`/api/import/${importKind}?filename=${encodeURIComponent(importName)}&commit=${commit}&update=${$('imp_upd').checked}`, { method: 'POST', body: importBytes, raw: true, headers: { 'Content-Type': 'application/octet-stream' } });
+  } catch (e) { $('imp_res').innerHTML = ''; $('imp_err').textContent = e.message; return; }
+  const what = importKind === 'items' ? 'items' : 'customers';
+  const good = r.new + r.update;
+  let html = `<div class="card"><b>${r.total} rows in the file</b><div class="meta">${r.new} new ${what}` + (r.update ? ` \u00B7 ${r.update} existing will be updated` : '') + (r.skipped ? ` \u00B7 ${r.skipped} already exist (left as they are)` : '') + (r.error_count ? ` \u00B7 <b class="red">${r.error_count} with problems</b>` : '') + '</div></div>';
+  if (r.committed) html = `<div class="card" style="border-color:var(--ok)"><b class="ok">Done. ${good} ${what} saved.</b></div>` + html;
+  else if (r.preview.length) html += '<h3>Preview</h3>' + r.preview.map(p => `<div class="led"><span>${esc(p.label)}</span><small>${p.action === 'new' ? 'new' : 'update'}</small></div>`).join('') + (good > r.preview.length ? `<div class="meta">...and ${good - r.preview.length} more</div>` : '');
+  if (r.errors.length) html += `<h3>Rows with problems ${r.committed ? '(not saved)' : '(will be skipped)'}</h3>` + r.errors.slice(0, 20).map(e => `<div class="led"><span>Row ${e.row}${e.label ? ': ' + esc(e.label) : ''}</span><small class="red">${esc(e.message)}</small></div>`).join('') + (r.errors.length > 20 ? `<div class="meta">...and ${r.error_count - 20} more</div>` : '');
+  if (!r.committed && good > 0) html += `<button class="b full" style="margin-top:12px" onclick="importRun(true)">Import ${good} ${what}</button>` + (r.error_count ? '<div class="meta" style="margin-top:6px">The rows with problems are skipped. You can also fix your file and choose it again.</div>' : '');
+  if (!r.committed && good === 0) html += '<div class="meta" style="margin-top:8px">Nothing to import. Fix the file and choose it again.</div>';
+  $('imp_res').innerHTML = html;
+  if (r.committed) { importBytes = null; if (importKind === 'items') { await loadItems(); if (tab === 'stock') renderStock(); } else if (tab === 'customers') drawCustomers(); }
+}
+
+// ============================================================ CUSTOMERS
+async function renderCustomers() {
+  $('pane_customers').innerHTML = `<div class="toolbar"><input id="cu_q" placeholder="Search customers..." value="${esc(custQ)}" oninput="setCustQ(this.value)"><button class="b" onclick="customerForm(0,false)">+ Add customer</button>${isOwner() ? `<button class="b sec" onclick="importForm('customers')">Upload from Excel</button>` : ''}</div>
+    <div class="chips">${[['all', 'All'], ['owing', 'Owes money']].map(([k, n]) => `<button class="chip ${custFilter === k ? 'on' : ''}" onclick="setCustFilter('${k}')">${n}</button>`).join('')}</div><div id="custList"></div>`;
+  await drawCustomers();
+}
+async function drawCustomers() {
+  const cur = fresh('cust'); let rows; try { rows = await api('/api/customers?owing=' + (custFilter === 'owing') + '&q=' + encodeURIComponent(custQ)); } catch (e) { return; }
+  if (!cur()) return; customersCache = rows;
+  $('custList').innerHTML = customersCache.map(c => `<div class="it" style="cursor:pointer" onclick="customerView(${c.id})"><div class="mi"><b>${esc(c.name)}</b><span class="pill">${esc(KINDS[c.kind] || c.kind)}</span><div class="s">${esc(c.phone)}${c.last_bill ? ' \u00B7 last bill ' + fmt(c.last_bill) : ''}${isOwner() && c.balance > 0.004 && c.last_reminded ? ' \u00B7 ' + ago(c.last_reminded) : ''}</div></div>
+    <div class="stk"><b class="${c.balance > 0.004 ? 'red' : ''}">${c.balance > 0.004 ? rupee(c.balance) : 'Clear'}</b>${c.balance > 0.004 ? '<div class="meta">pending</div>' : ''}</div></div>`).join('') || '<div class="empty">No customers yet.</div>';
+}
+function customerForm(id, fromBill) {
+  const c = id ? customersCache.find(x => x.id === id) : { name: '', phone: '', kind: 'retail', address: '', gstin: '', notes: '', opening_balance: 0 };
+  openModal(id ? 'Edit customer' : 'New customer', `
+    <div class="two"><div class="fld"><span class="lbl">Name</span><input id="c_name" value="${esc(c.name)}" maxlength="80"></div>
+      <div class="fld"><span class="lbl">Mobile</span><input id="c_phone" inputmode="numeric" value="${esc(c.phone)}" maxlength="14"></div></div>
+    <div class="fld"><span class="lbl">Type</span><select id="c_kind">${Object.entries(KINDS).map(([k, n]) => `<option value="${k}" ${c.kind === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+    <div class="fld"><span class="lbl">Address <small>(optional)</small></span><input id="c_addr" value="${esc(c.address)}" maxlength="200"></div>
+    <div class="two"><div class="fld"><span class="lbl">GSTIN <small>(optional)</small></span><input id="c_gstin" value="${esc(c.gstin)}" maxlength="15" style="text-transform:uppercase"></div>
+      <div class="fld"><span class="lbl">Notes</span><input id="c_notes" value="${esc(c.notes)}" maxlength="200"></div></div>
+    ${isOwner() ? `<div class="fld"><span class="lbl">Old balance <small>- what they already owed you before you started using this app</small></span><input id="c_open" type="number" inputmode="decimal" min="0" step="any" value="${c.opening_balance || 0}"></div>` : ''}
+    <div class="err" id="c_err"></div><button class="b full" onclick="saveCustomer(${id},${!!fromBill})">Save</button>`);
+}
+async function saveCustomer(id, fromBill) {
+  const phone = digits($('c_phone').value);
+  if ($('c_name').value.trim().length < 2) { $('c_err').textContent = 'Enter the name'; return; }
+  if (!PHONE_RE.test(phone)) { $('c_err').textContent = 'Enter a valid 10-digit mobile number'; return; }
+  const body = { name: $('c_name').value, phone, kind: $('c_kind').value, address: $('c_addr').value, gstin: $('c_gstin').value.trim().toUpperCase(), notes: $('c_notes').value, opening_balance: $('c_open') ? num($('c_open').value) : 0 };
+  try {
+    const c = await api(id ? '/api/customers/' + id : '/api/customers', { method: id ? 'PATCH' : 'POST', body });
+    closeModal();
+    if (fromBill) { custResults = [c]; pickCust(c.id); } else if (tab === 'customers') { await drawCustomers(); if (id) customerView(id); }
+  } catch (e) { $('c_err').textContent = e.message; }
+}
+async function customerView(id) {
+  let d; try { d = await api('/api/customers/' + id); } catch (e) { return; }
+  const c = d.customer, owner = isOwner(); if (!customersCache.find(x => x.id === id)) customersCache.push(c);
+  let prices = []; if (owner) { try { prices = await api(`/api/customers/${id}/prices`); } catch (e) {} }
+  const owes = c.balance > 0.004;
+  const msg = (settings.dues_text || '').replace(/\{name\}/g, c.name).replace(/\{shop\}/g, settings.name).replace(/\{amount\}/g, rupee(c.balance));
+  const label = e => e.type === 'BILL' && !e.cancelled ? `<a href="/invoice/${e.id}" target="_blank" rel="noopener">${esc(e.label)}</a>`
+    : e.type === 'CREDIT' ? `<a href="/doc/creditnote/${e.id}" target="_blank" rel="noopener">${esc(e.label)}</a>` : esc(e.label);
+  openModal(c.name, `<div class="meta">${esc(c.phone)} \u00B7 ${esc(KINDS[c.kind] || c.kind)}${c.address ? '<br>' + esc(c.address) : ''}${c.gstin ? '<br>GSTIN ' + esc(c.gstin) : ''}${c.notes ? '<br>' + esc(c.notes) : ''}</div>
+    <div class="sum t"><span>${owes ? 'Pending balance' : c.balance < -0.004 ? 'Advance paid' : 'Balance'}</span><span class="${owes ? 'red' : ''}">${owes ? rupee(c.balance) : c.balance < -0.004 ? rupee(-c.balance) : 'Clear'}</span></div>
+    ${owes ? `<div class="card" style="margin-top:10px"><span class="lbl">Receive payment</span><div class="two"><input id="p_amt" type="number" inputmode="decimal" min="0" step="any" value="${c.balance}"><select id="p_mode">${modeOpts('CASH')}</select></div>
+      <div class="fld" style="margin-top:8px"><input id="p_note" placeholder="Note (optional)" maxlength="120"></div><div class="err" id="p_err"></div>
+      <div class="row"><button class="b" style="flex:1" onclick="receivePayment(${id})">Save payment</button><a class="b wa" target="_blank" rel="noopener" onclick="markReminded(${id})" href="${esc(waLink(c.phone, msg))}">WhatsApp reminder</a></div>
+      ${c.last_reminded ? `<div class="meta" style="margin-top:6px">${ago(c.last_reminded)}</div>` : ''}</div>` : ''}
+    ${owner ? `<h3>Special rates</h3><div class="meta">Rates fixed for this customer (GST included). They are used automatically when you bill them.</div>
+      ${prices.map(p => { const it = allItems.find(x => x.id === p.item_id); return `<div class="led"><span>${esc(it ? it.name + ' ' + it.spec : 'Item ' + p.item_id)} <small>list ${rupee(it ? it.sell_price : 0)}</small></span><span><b>${rupee(p.price)}</b> <button class="b sm red" onclick="clearRate(${id},${p.item_id})">Remove</button></span></div>`; }).join('') || '<div class="meta" style="margin:6px 0">None yet.</div>'}
+      <input id="sp_q" style="margin-top:8px" placeholder="Add a special rate - search an item..." autocomplete="off" oninput="spSearch(${id})"><div id="sp_res"></div><div id="sp_form"></div>` : ''}
+    <h3>History</h3>${d.ledger.map(e => `<div class="led"><span>${label(e)} <small>${fmt(e.date)}</small></span><b class="${e.amount < 0 ? 'ok' : ''}">${e.cancelled ? '-' : e.amount < 0 ? '\u2212' + rupee(-e.amount) : rupee(e.amount)}</b></div>`).join('') || '<div class="meta">No bills yet.</div>'}
+    ${owner ? `<div class="row" style="margin-top:14px"><button class="b sec" onclick="customerForm(${id},false)">Edit</button><button class="b red" onclick="deleteCustomer(${id})">Delete</button></div><div class="err" id="d_err"></div>` : ''}`);
+}
+const ago = iso => {
+  if (!iso) return 'never reminded';
+  const n = Math.round((new Date(todayIso + 'T00:00') - new Date(iso + 'T00:00')) / 86400000);
+  return n <= 0 ? 'reminded today' : n === 1 ? 'reminded yesterday' : `reminded ${n} days ago`;
+};
+function markReminded(id) {
+  api(`/api/customers/${id}/reminded`, { method: 'POST' }).then(() => { if (tab === 'today') setTimeout(renderToday, 500); else if (tab === 'customers') drawCustomers(); }).catch(() => {});
+}
+function spSearch(cid) {
+  const r = itemMatches($('sp_q').value).slice(0, 5);
+  $('sp_res').innerHTML = r.map(i => `<button class="res" onclick="spPick(${cid},${i.id})"><span><b>${esc(i.name)}</b> ${esc(i.spec)}<small>${esc(i.brand)}</small></span><span class="rr">${rupee(i.sell_price)}</span></button>`).join('');
+}
+function spPick(cid, iid) {
+  const i = allItems.find(x => x.id === iid); if (!i) return;
+  $('sp_res').innerHTML = '';
+  $('sp_form').innerHTML = `<div class="card" style="margin-top:8px"><b>${esc(i.name)} ${esc(i.spec)}</b> <small>list price ${rupee(i.sell_price)} / ${esc(i.unit)}</small>
+    <div class="row" style="margin-top:6px"><input id="sp_price" type="number" inputmode="decimal" min="0" step="any" value="${i.sell_price}"><button class="b" onclick="spSave(${cid},${iid})">Save rate</button></div><div class="err" id="sp_err"></div></div>`;
+}
+async function spSave(cid, iid) {
+  try { await api(`/api/customers/${cid}/prices/${iid}`, { method: 'PUT', body: { price: num($('sp_price').value) } }); customerView(cid); }
+  catch (e) { $('sp_err').textContent = e.message; }
+}
+async function clearRate(cid, iid) {
+  try { await api(`/api/customers/${cid}/prices/${iid}`, { method: 'DELETE' }); customerView(cid); } catch (e) { alert(e.message); }
+}
+async function receivePayment(id) {
+  try { await api(`/api/customers/${id}/payments`, { method: 'POST', body: { amount: num($('p_amt').value), mode: $('p_mode').value, note: $('p_note').value } }); await customerView(id); if (tab === 'customers') drawCustomers(); }
+  catch (e) { $('p_err').textContent = e.message; }
+}
+async function deleteCustomer(id) {
+  if (!confirm('Delete this customer?')) return;
+  try { await api('/api/customers/' + id, { method: 'DELETE' }); closeModal(); drawCustomers(); } catch (e) { $('d_err').textContent = e.message; }
+}
+
+// ================================================================ BILLS
+async function renderBills() {
+  $('pane_bills').innerHTML = `<div class="card"><div class="three"><div class="fld"><span class="lbl">From</span><input type="date" id="bf" value="${billFrom}" onchange="setBill('from',this.value)"></div>
+    <div class="fld"><span class="lbl">To</span><input type="date" id="bt" value="${billTo}" onchange="setBill('to',this.value)"></div>
+    <div class="fld"><span class="lbl">Search</span><input id="bq" placeholder="Bill no, name, mobile" value="${esc(billQ)}" oninput="setBill('q',this.value)"></div></div><div class="meta" id="billSum"></div></div><div id="billList"></div>`;
+  await drawBills();
+}
+async function drawBills() {
+  const cur = fresh('bills'); let list; try { list = await api(`/api/bills?date_from=${billFrom}&date_to=${billTo}&q=${encodeURIComponent(billQ)}`); } catch (e) { if (cur()) $('billList').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (!cur()) return;
+  const act = list.filter(b => b.status === 'ACTIVE');
+  const ret = act.reduce((s, b) => s + (b.returned || 0), 0);
+  $('billSum').textContent = `${act.length} bills \u00B7 sales ${rupee(act.reduce((s, b) => s + b.total, 0))} \u00B7 GST included ${rupee(act.reduce((s, b) => s + b.gst, 0))}` + (ret > 0.004 ? ` \u00B7 returned on these bills ${rupee(ret)}` : '');
+  $('billList').innerHTML = list.map(b => `<div class="it ${b.status !== 'ACTIVE' ? 'off' : ''}" style="cursor:pointer" onclick="billView(${b.id})"><div class="mi"><b>${esc(b.number)}</b>${b.status !== 'ACTIVE' ? '<span class="pill bad">Cancelled</span>' : b.balance > 0.004 ? '<span class="pill warn">On credit</span>' : ''}${b.returned > 0.004 ? '<span class="pill info">Returned</span>' : ''}<div class="s">${esc(b.customer_name || 'Walk-in')} \u00B7 ${fmt(b.bill_date)}</div></div>
+    <div class="stk"><b>${rupee(b.total)}</b>${b.balance > 0.004 ? `<div class="meta red">due ${rupee(b.balance)}</div>` : ''}</div></div>`).join('') || '<div class="empty">No bills in this period.</div>';
+}
+async function billView(id) {
+  let b; try { b = await api('/api/bills/' + id); } catch (e) { return; }
+  const owner = isOwner(), active = b.status === 'ACTIVE', hasReturns = b.credit_notes.length > 0;
+  const canReturn = owner && active && b.lines.some(l => l.returned_qty < l.qty - 0.0005);
+  openModal(b.number + (!active ? ' (cancelled)' : ''), `<div class="meta">${fmt(b.bill_date)} \u00B7 ${esc(b.customer_name || 'Walk-in')} ${esc(b.customer_phone)}</div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>${b.lines.map(l => `<tr><td>${esc(l.name)} ${esc(l.spec)}${l.serial ? `<br><small>Serial ${esc(l.serial)}</small>` : ''}</td><td class="r">${qf(l.qty)} ${esc(l.unit)}${l.returned_qty > 0 ? `<br><small class="amb">${qf(l.returned_qty)} returned</small>` : ''}</td><td class="r">${rupee(l.line_total)}</td></tr>`).join('')}</tbody></table></div>
+    ${b.discount > 0 ? `<div class="sum"><span>Discount</span><span>- ${rupee(b.discount)}</span></div>` : ''}
+    <div class="sum t"><span>Total</span><span>${rupee(b.total)}</span></div>
+    <div class="meta">Paid ${rupee(b.paid)} (${esc(b.mode.toLowerCase())}) \u00B7 GST inside ${rupee(b.gst)}${b.note ? ' \u00B7 ' + esc(b.note) : ''}${!active ? ' \u00B7 ' + esc(b.cancel_reason || 'cancelled') : ''}</div>
+    ${hasReturns ? `<h3>Returns</h3>${b.credit_notes.map(n => `<div class="led"><span><a href="/doc/creditnote/${n.id}" target="_blank" rel="noopener">${esc(n.number)}</a> <small>${fmt(n.date)}${n.refund ? ' \u00B7 ' + rupee(n.refund) + ' paid back' : ''}</small></span><b class="red">\u2212${rupee(n.total)}</b></div>`).join('')}` : ''}
+    <div class="row" style="margin-top:12px;flex-wrap:wrap"><a class="b" href="/invoice/${b.id}" target="_blank" rel="noopener">Print invoice</a>
+    ${b.customer_phone && active ? `<a class="b wa" target="_blank" rel="noopener" href="${esc(waLink(b.customer_phone, shareText(b)))}">WhatsApp</a>` : ''}
+    ${canReturn ? `<button class="b sec" onclick="returnForm(${b.id})">Return items</button>` : ''}
+    ${owner && active && !hasReturns ? `<button class="b sec" onclick="editBill(${b.id})">Edit this bill</button>` : ''}</div>
+    ${owner && active && !hasReturns ? `<h3>Cancel this bill</h3><div class="meta">Stock goes back. Any money already received from the customer stays in their account as advance.</div><div class="row" style="margin-top:6px"><input id="cx_reason" placeholder="Reason" maxlength="120"><button class="b red" onclick="cancelBill(${b.id})">Cancel bill</button></div>` : ''}
+    ${owner && active && hasReturns ? '<div class="meta" style="margin-top:12px">This bill has returns, so it cannot be cancelled or edited. Use "Return items" for anything else that comes back.</div>' : ''}
+    <div class="err" id="cx_err"></div>`);
+}
+async function editBill(id) {
+  let b; try { b = await api('/api/bills/' + id); } catch (e) { return; }
+  if (cart.lines.length && !confirm('The bill you are making now will be replaced. Continue?')) return;
+  if (!confirm(`Edit ${b.number}?\n\nThis bill is cancelled and its items are put into a new bill for you to change. The stock is restored.` + (b.customer_id ? '\nMoney the customer already paid stays in their account as advance and is used on the new bill.' : ''))) return;
+  try { await api(`/api/bills/${id}/cancel`, { method: 'POST', body: { reason: 'Edited - replaced by a new bill' } }); }
+  catch (e) { $('cx_err').textContent = e.message; return; }
+  await loadItems();
+  cart = newCart();
+  if (b.customer_id) {
+    try { cart.customer = (await api('/api/customers/' + b.customer_id)).customer; (await api(`/api/customers/${b.customer_id}/prices`)).forEach(p => { cart.prices[p.item_id] = p.price; }); } catch (e) {}
+    cart.paid = '0'; cart.paidTouched = true;
+  }
+  b.lines.forEach(l => { const it = allItems.find(i => i.id === l.item_id); if (it) cart.lines.push({ item: it, qty: qf(l.qty), rate: String(l.rate), serial: l.serial || '', auto: false }); });
+  cart.discount = b.discount ? String(b.discount) : ''; cart.mode = b.mode; cart.note = b.note;
+  closeModal(); showTab('bill'); billShell();
+  if (tab === 'bills') drawBills();
+}
+let retBill = null;
+async function returnForm(id) {
+  try { retBill = await api('/api/bills/' + id); } catch (e) { return; }
+  const b = retBill, walkIn = !b.customer_id;
+  const rows = b.lines.filter(l => l.returned_qty < l.qty - 0.0005).map(l => {
+    const left = Math.round((l.qty - l.returned_qty) * 1000) / 1000;
+    return `<tr><td>${esc(l.name)} ${esc(l.spec)}</td><td class="r">${qf(left)} ${esc(l.unit)}</td><td class="r"><input id="rq_${l.id}" type="number" inputmode="decimal" min="0" max="${left}" step="${WHOLE.includes(l.unit) ? '1' : 'any'}" style="width:90px" oninput="retCalc()"></td></tr>`;
+  }).join('');
+  openModal('Return items - ' + b.number, `<div class="meta">${esc(b.customer_name || 'Walk-in')}. Type how many of each item the customer is bringing back.</div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Item</th><th class="r">Can return</th><th class="r">Bringing back</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="sum t"><span>Value (about)</span><span id="rt_val">${rupee(0)}</span></div>
+    <label class="row" style="margin:8px 0"><input type="checkbox" id="rt_restock" checked style="width:auto"> Put the items back in stock <small>(untick if they are damaged)</small></label>
+    ${walkIn ? '<div class="meta" style="margin-bottom:8px">Walk-in sale: the money is given back in full.</div>'
+      : `<div class="fld"><span class="lbl">What happens to the money</span><select id="rt_ref"><option value="credit">Take it off what they owe / keep as advance</option><option value="cash">Give the money back now</option></select></div>`}
+    <div class="two"><div class="fld"><span class="lbl">Refund paid by</span><select id="rt_mode">${modeOpts('CASH')}</select></div><div class="fld"><span class="lbl">Reason <small>(optional)</small></span><input id="rt_reason" maxlength="120"></div></div>
+    <div class="err" id="rt_err"></div><button class="b full" onclick="submitReturn()">Save return</button>`);
+}
+function retCalc() {
+  let v = 0;
+  retBill.lines.forEach(l => { const el = $('rq_' + l.id); if (el) v += (l.taxable + l.gst) * Math.min(num(el.value), l.qty) / l.qty; });
+  $('rt_val').textContent = rupee(v);
+}
+async function submitReturn() {
+  const b = retBill, lines = [];
+  for (const l of b.lines) {
+    const el = $('rq_' + l.id); if (!el || !num(el.value)) continue;
+    const q = num(el.value), left = l.qty - l.returned_qty;
+    if (q < 0 || q > left + 0.0005) { $('rt_err').textContent = `Only ${qf(left)} ${l.unit} of ${l.name} can be returned.`; return; }
+    if (WHOLE.includes(l.unit) && q !== Math.floor(q)) { $('rt_err').textContent = `${l.name} is sold in '${l.unit}' - use a whole number.`; return; }
+    lines.push({ bill_line_id: l.id, qty: q });
+  }
+  if (!lines.length) { $('rt_err').textContent = 'Enter how many of at least one item are coming back.'; return; }
+  const refundAll = !b.customer_id || $('rt_ref').value === 'cash';
+  try {
+    const n = await api(`/api/bills/${b.id}/returns`, { method: 'POST', body: { lines, refund_all: refundAll, refund: 0, mode: $('rt_mode').value, reason: $('rt_reason').value, restock: $('rt_restock').checked } });
+    await loadItems(); if (tab === 'bills') drawBills(); else if (tab === 'stock') renderStock();
+    openModal('Credit note ' + n.number, `<div class="sum t"><span>Credit</span><span>${rupee(n.total)}</span></div>
+      <div class="meta">${n.refund > 0.004 ? rupee(n.refund) + ' paid back (' + esc(n.mode.toLowerCase()) + ')' : 'Taken off the customer\u2019s balance'} \u00B7 GST inside ${rupee(n.gst)}</div>
+      <div class="row" style="margin-top:14px"><a class="b" href="/doc/creditnote/${n.id}" target="_blank" rel="noopener">Print credit note</a><button class="b sec" onclick="closeModal()">Close</button></div>`);
+  } catch (e) { $('rt_err').textContent = e.message; }
+}
+async function cancelBill(id) {
+  if (!confirm('Cancel this bill? This cannot be undone.')) return;
+  try { await api(`/api/bills/${id}/cancel`, { method: 'POST', body: { reason: $('cx_reason').value } }); await loadItems(); closeModal(); drawBills(); }
+  catch (e) { $('cx_err').textContent = e.message; }
+}
+
+// ============================================================== WARRANTY
+function renderWarranty() {
+  $('pane_warranty').innerHTML = `<div class="card"><span class="lbl">Find a sold product</span><div class="row"><input id="wq" placeholder="Serial number, customer mobile or name" onkeydown="if(event.key==='Enter')searchWarranty()"><button class="b" onclick="searchWarranty()">Search</button></div><div class="err" id="w_err"></div></div><div id="wRes"></div>`;
+}
+async function searchWarranty() {
+  $('w_err').textContent = '';
+  let r; try { r = await api('/api/warranty?q=' + encodeURIComponent($('wq').value)); } catch (e) { $('w_err').textContent = e.message; return; }
+  $('wRes').innerHTML = r.map(w => `<div class="it ${w.in_warranty ? '' : 'off'}"><div class="mi"><b>${esc(w.name)}</b> ${esc(w.spec)}<div class="s">${w.serial ? 'Serial ' + esc(w.serial) + ' \u00B7 ' : ''}${esc(w.customer_name || 'Walk-in')} ${esc(w.customer_phone)} \u00B7 ${esc(w.number)} on ${fmt(w.bill_date)}</div></div>
+    <div class="stk"><span class="pill ${w.in_warranty ? 'good' : 'bad'}">${w.in_warranty ? 'In warranty' : 'Expired'}</span><div class="meta">${w.in_warranty ? w.days_left + ' days left, till ' : 'ended '}${fmt(w.warranty_until)}</div></div></div>`).join('') || '<div class="empty">Nothing found. Only items with a warranty period are listed.</div>';
+}
+
+// ================================================================= TODAY
+async function renderToday() {
+  let s, owing; try { [s, owing] = await Promise.all([api('/api/summary'), api('/api/customers?owing=true')]); } catch (e) { return; }
+  owing.sort((a, b) => (a.last_reminded || '').localeCompare(b.last_reminded || '') || b.balance - a.balance);      // never reminded first, then longest ago
+  $('pane_today').innerHTML = `<div class="stats">
+    <div class="stat"><b>${rupee(s.sales_today)}</b><span>Sales today (${s.bills_today} bills${s.returns_today ? ', ' + rupee(s.returns_today) + ' returned' : ''})</span></div>
+    <div class="stat"><b>${rupee(s.collected_today)}</b><span>Money received today</span></div>
+    <div class="stat"><b>${rupee(s.sales_month)}</b><span>Sales this month (${s.bills_month} bills)</span></div>
+    <div class="stat"><b>${rupee(s.collected_month)}</b><span>Received this month</span></div>
+    <div class="stat ${s.outstanding > 0 ? 'bad' : ''}"><b>${rupee(s.outstanding)}</b><span>Customers owe you (${s.owing_count})</span></div>
+    <div class="stat ${s.payable > 0 ? 'hot' : ''}"><b>${rupee(s.payable)}</b><span>You owe suppliers (${s.payable_count})</span></div>
+    <div class="stat ${s.low_count ? 'hot' : ''}"><b>${s.low_count}</b><span>Items low on stock</span></div>
+    <div class="stat"><b>${rupee(s.stock_value)}</b><span>Stock value at buying price</span></div></div>
+    <h3>Remind next</h3>${owing.slice(0, 10).map(c => { const msg = (settings.dues_text || '').replace(/\{name\}/g, c.name).replace(/\{shop\}/g, settings.name).replace(/\{amount\}/g, rupee(c.balance));
+      return `<div class="it"><div class="mi" style="cursor:pointer" onclick="customerView(${c.id})"><b>${esc(c.name)}</b><div class="s">${esc(c.phone)} \u00B7 ${ago(c.last_reminded)}</div></div><b class="red">${rupee(c.balance)}</b><a class="b wa sm" target="_blank" rel="noopener" onclick="markReminded(${c.id})" href="${esc(waLink(c.phone, msg))}">Remind</a></div>`; }).join('') || '<div class="empty">Nobody owes anything.</div>'}
+    ${s.payable_top.length ? `<h3>You owe</h3>${s.payable_top.map(x => `<div class="it" style="cursor:pointer" onclick="supplierView(${x.id})"><div class="mi"><b>${esc(x.name)}</b><div class="s">${esc(x.phone)}</div></div><b class="amb">${rupee(x.balance)}</b></div>`).join('')}` : ''}
+    <h3>Low on stock</h3>${s.low.map(i => `<div class="it ${i.out ? 'out' : 'low'}"><div class="mi"><b>${esc(i.name)}</b> ${esc(i.spec)}<div class="s">${esc(i.brand)}</div></div><b class="${i.out ? 'red' : 'amb'}">${qf(i.stock)} ${esc(i.unit)}</b><button class="b sm" onclick="stockForm(${i.id})">+ Stock</button></div>`).join('') || '<div class="empty">Stock levels are fine.</div>'}`;
+}
+
+// ================================================================ QUOTES
+function setQuoteFilter(k) { quoteFilter = k; renderQuotes(); }
+function setQuoteQ(v) { quoteQ = v; drawQuotes(); }
+function renderQuotes() {
+  $('pane_quotes').innerHTML = `<div class="toolbar"><input id="qu_q" placeholder="Search quotations - name, mobile, number" value="${esc(quoteQ)}" oninput="setQuoteQ(this.value)"></div>
+    <div class="chips">${[['OPEN', 'Open'], ['CONVERTED', 'Made into a bill'], ['CANCELLED', 'Cancelled'], ['', 'All']].map(([k, n]) => `<button class="chip ${quoteFilter === k ? 'on' : ''}" onclick="setQuoteFilter('${k}')">${n}</button>`).join('')}</div><div id="quoteList"></div>`;
+  drawQuotes();
+}
+async function drawQuotes() {
+  const cur = fresh('quotes'); let list; try { list = await api('/api/quotes?status=' + quoteFilter + '&q=' + encodeURIComponent(quoteQ)); } catch (e) { return; }
+  if (!cur()) return;
+  $('quoteList').innerHTML = list.map(q => `<div class="it ${q.status === 'CANCELLED' ? 'off' : ''}" style="cursor:pointer" onclick="quoteView(${q.id})"><div class="mi"><b>${esc(q.number)}</b>${q.status === 'CONVERTED' ? '<span class="pill good">Billed</span>' : q.status === 'CANCELLED' ? '<span class="pill bad">Cancelled</span>' : q.expired ? '<span class="pill warn">Expired</span>' : ''}<div class="s">${esc(q.customer_name || 'No name')} \u00B7 ${fmt(q.quote_date)} \u00B7 valid till ${fmt(q.valid_until)}</div></div><div class="stk"><b>${rupee(q.total)}</b></div></div>`).join('')
+    || '<div class="empty">No quotations here. Make a bill on the first tab and press "Save as quotation".</div>';
+}
+async function quoteView(id) {
+  let q; try { q = await api('/api/quotes/' + id); } catch (e) { return; }
+  const open = q.status === 'OPEN';
+  openModal('Quotation ' + q.number + (q.status !== 'OPEN' ? ' (' + q.status.toLowerCase() + ')' : ''), `<div class="meta">${fmt(q.quote_date)} \u00B7 valid till ${fmt(q.valid_until)}${q.expired ? ' <b class="amb">(expired - prices may have changed)</b>' : ''} \u00B7 ${esc(q.customer_name || 'No name')} ${esc(q.customer_phone)}${q.bill_number ? ' \u00B7 billed as ' + esc(q.bill_number) : ''}</div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th></tr></thead><tbody>${q.lines.map(l => `<tr><td>${esc(l.name)} ${esc(l.spec)}</td><td class="r">${qf(l.qty)} ${esc(l.unit)}</td><td class="r">${rupee(l.rate)}</td><td class="r">${rupee(l.line_total)}</td></tr>`).join('')}</tbody></table></div>
+    ${q.discount > 0 ? `<div class="sum"><span>Discount</span><span>- ${rupee(q.discount)}</span></div>` : ''}<div class="sum t"><span>Total</span><span>${rupee(q.total)}</span></div>${q.note ? `<div class="meta">${esc(q.note)}</div>` : ''}
+    <div class="row" style="margin-top:12px;flex-wrap:wrap">${open ? `<button class="b" onclick="makeBillFromQuote(${q.id})">Make bill</button>` : ''}<a class="b sec" href="/doc/quote/${q.id}" target="_blank" rel="noopener">Print</a>
+    ${q.customer_phone ? `<a class="b wa" target="_blank" rel="noopener" href="${esc(waLink(q.customer_phone, quoteText(q)))}">WhatsApp</a>` : ''}
+    ${open && isOwner() ? `<button class="b red" onclick="cancelQuote(${q.id})">Cancel quotation</button>` : ''}</div><div class="err" id="qv_err"></div>`);
+}
+async function makeBillFromQuote(id) {
+  let q; try { q = await api('/api/quotes/' + id); } catch (e) { return; }
+  await loadItems();
+  cart = newCart();
+  if (q.customer_id) { try { cart.customer = (await api('/api/customers/' + q.customer_id)).customer; (await api(`/api/customers/${q.customer_id}/prices`)).forEach(p => { cart.prices[p.item_id] = p.price; }); } catch (e) {} }
+  const missing = [];
+  q.lines.forEach(l => { const it = allItems.find(i => i.id === l.item_id && i.active); if (it) cart.lines.push({ item: it, qty: qf(l.qty), rate: String(l.rate), serial: '', auto: false }); else missing.push(l.name); });
+  cart.discount = q.discount ? String(q.discount) : ''; cart.note = q.note || ''; cart.quote_id = q.id; cart.quote_no = q.number;
+  closeModal(); showTab('bill'); billShell();
+  if (missing.length) alert('These items are no longer available and were left out: ' + missing.join(', '));
+}
+async function cancelQuote(id) {
+  if (!confirm('Cancel this quotation?')) return;
+  try { await api(`/api/quotes/${id}/cancel`, { method: 'POST' }); closeModal(); drawQuotes(); } catch (e) { $('qv_err').textContent = e.message; }
+}
+
+// ================================================================ BUYING (suppliers and purchases)
+function setBuyView(v) { buyView = v; buyQ = ''; renderBuying(); }
+function setBuyQ(v) { buyQ = v; drawBuying(); }
+function renderBuying() {
+  $('pane_buying').innerHTML = `<div class="toolbar"><input id="by_q" placeholder="${buyView === 'suppliers' ? 'Search suppliers...' : 'Search purchases - supplier, bill number'}" value="${esc(buyQ)}" oninput="setBuyQ(this.value)"><button class="b" onclick="purchaseForm(0)">+ New purchase</button><button class="b sec" onclick="supplierForm(0)">+ Supplier</button></div>
+    <div class="chips">${[['suppliers', 'Suppliers'], ['purchases', 'Purchase bills']].map(([k, n]) => `<button class="chip ${buyView === k ? 'on' : ''}" onclick="setBuyView('${k}')">${n}</button>`).join('')}</div><div id="buyList"></div>`;
+  drawBuying();
+}
+async function drawBuying() {
+  const cur = fresh('buy');
+  if (buyView === 'suppliers') {
+    let list; try { list = await api('/api/suppliers?q=' + encodeURIComponent(buyQ)); } catch (e) { return; }
+    if (!cur()) return;
+    $('buyList').innerHTML = list.map(s => `<div class="it" style="cursor:pointer" onclick="supplierView(${s.id})"><div class="mi"><b>${esc(s.name)}</b><div class="s">${esc(s.phone)}${s.gstin ? ' \u00B7 ' + esc(s.gstin) : ''}</div></div>
+      <div class="stk"><b class="${s.balance > 0.004 ? 'amb' : ''}">${s.balance > 0.004 ? rupee(s.balance) : s.balance < -0.004 ? rupee(-s.balance) : 'Clear'}</b><div class="meta">${s.balance > 0.004 ? 'you owe' : s.balance < -0.004 ? 'advance paid' : ''}</div></div></div>`).join('')
+      || '<div class="card empty">No suppliers yet. Add the shops or distributors you buy from, then record each purchase bill to keep stock and what you owe up to date.</div>';
+  } else {
+    let list; try { list = await api('/api/purchases?q=' + encodeURIComponent(buyQ)); } catch (e) { return; }
+    if (!cur()) return;
+    $('buyList').innerHTML = list.map(p => `<div class="it ${p.status !== 'ACTIVE' ? 'off' : ''}" style="cursor:pointer" onclick="purchaseView(${p.id})"><div class="mi"><b>${esc(p.number)}</b>${p.status !== 'ACTIVE' ? '<span class="pill bad">Cancelled</span>' : p.balance > 0.004 ? '<span class="pill warn">Unpaid</span>' : ''}<div class="s">${esc(p.supplier_name)}${p.invoice_no ? ' \u00B7 bill ' + esc(p.invoice_no) : ''} \u00B7 ${fmt(p.purchase_date)}</div></div>
+      <div class="stk"><b>${rupee(p.total)}</b>${p.balance > 0.004 ? `<div class="meta amb">due ${rupee(p.balance)}</div>` : ''}</div></div>`).join('') || '<div class="empty">No purchases recorded yet.</div>';
+  }
+}
+async function supplierView(id) {
+  let d; try { d = await api('/api/suppliers/' + id); } catch (e) { return; }
+  const s = d.supplier, owes = s.balance > 0.004;
+  openModal(s.name, `<div class="meta">${esc(s.phone)}${s.gstin ? ' \u00B7 GSTIN ' + esc(s.gstin) : ''}${s.address ? '<br>' + esc(s.address) : ''}${s.notes ? '<br>' + esc(s.notes) : ''}</div>
+    <div class="sum t"><span>${owes ? 'You owe' : s.balance < -0.004 ? 'Advance paid' : 'Balance'}</span><span class="${owes ? 'amb' : ''}">${owes ? rupee(s.balance) : s.balance < -0.004 ? rupee(-s.balance) : 'Clear'}</span></div>
+    ${owes ? `<div class="card" style="margin-top:10px"><span class="lbl">Pay the supplier</span><div class="two"><input id="sp_amt" type="number" inputmode="decimal" min="0" step="any" value="${s.balance}"><select id="sp_mode">${modeOpts('CASH')}</select></div>
+      <div class="fld" style="margin-top:8px"><input id="sp_note" placeholder="Note (optional)" maxlength="120"></div><div class="err" id="sp_err"></div><button class="b full" onclick="paySupplier(${id})">Save payment</button></div>` : ''}
+    <div class="row" style="margin-top:10px"><button class="b" onclick="purchaseForm(${id})">+ New purchase</button></div>
+    <h3>History</h3>${d.ledger.map(e => `<div class="led"><span>${e.type === 'PURCHASE' ? `<a href="#" onclick="purchaseView(${e.id});return false">${esc(e.label)}</a>` : esc(e.label)} <small>${fmt(e.date)}</small></span><b class="${e.amount < 0 ? 'ok' : ''}">${e.cancelled ? '-' : e.amount < 0 ? '\u2212' + rupee(-e.amount) : rupee(e.amount)}</b></div>`).join('') || '<div class="meta">Nothing yet.</div>'}
+    <div class="row" style="margin-top:14px"><button class="b sec" onclick="supplierForm(${id})">Edit</button><button class="b red" onclick="deleteSupplier(${id})">Delete</button></div><div class="err" id="sd_err"></div>`);
+}
+async function paySupplier(id) {
+  try { await api(`/api/suppliers/${id}/payments`, { method: 'POST', body: { amount: num($('sp_amt').value), mode: $('sp_mode').value, note: $('sp_note').value } }); await supplierView(id); if (tab === 'buying') drawBuying(); }
+  catch (e) { $('sp_err').textContent = e.message; }
+}
+async function deleteSupplier(id) {
+  if (!confirm('Delete this supplier?')) return;
+  try { await api('/api/suppliers/' + id, { method: 'DELETE' }); closeModal(); drawBuying(); } catch (e) { $('sd_err').textContent = e.message; }
+}
+async function supplierForm(id, thenPurchase) {
+  let s = { name: '', phone: '', gstin: '', address: '', notes: '', opening_balance: 0 };
+  if (id) { try { s = (await api('/api/suppliers/' + id)).supplier; } catch (e) { return; } }
+  openModal(id ? 'Edit supplier' : 'New supplier', `<div class="two"><div class="fld"><span class="lbl">Name</span><input id="sf_name" value="${esc(s.name)}" maxlength="80"></div><div class="fld"><span class="lbl">Mobile <small>(optional)</small></span><input id="sf_phone" inputmode="numeric" value="${esc(s.phone)}" maxlength="14"></div></div>
+    <div class="two"><div class="fld"><span class="lbl">GSTIN <small>(optional)</small></span><input id="sf_gstin" value="${esc(s.gstin)}" maxlength="15" style="text-transform:uppercase"></div><div class="fld"><span class="lbl">Address</span><input id="sf_addr" value="${esc(s.address)}" maxlength="200"></div></div>
+    <div class="fld"><span class="lbl">Notes</span><input id="sf_notes" value="${esc(s.notes)}" maxlength="200"></div>
+    <div class="fld"><span class="lbl">Old balance <small>- what you already owed them before you started using this app</small></span><input id="sf_open" type="number" inputmode="decimal" min="0" step="any" value="${s.opening_balance || 0}"></div>
+    <div class="err" id="sf_err"></div><button class="b full" onclick="saveSupplier(${id},${!!thenPurchase})">Save</button>`);
+}
+async function saveSupplier(id, thenPurchase) {
+  const ph = $('sf_phone').value.trim();
+  if (ph && !PHONE_RE.test(digits(ph))) { $('sf_err').textContent = 'Enter a valid 10-digit mobile number, or leave it blank'; return; }
+  try {
+    const s = await api(id ? '/api/suppliers/' + id : '/api/suppliers', { method: id ? 'PATCH' : 'POST', body: { name: $('sf_name').value, phone: ph ? digits(ph) : '', gstin: $('sf_gstin').value.trim().toUpperCase(), address: $('sf_addr').value, notes: $('sf_notes').value, opening_balance: num($('sf_open').value) } });
+    closeModal(); if (thenPurchase) { purchaseForm(s.id); return; }
+    if (tab === 'buying') drawBuying(); else if (tab === 'today') renderToday();
+  } catch (e) { $('sf_err').textContent = e.message; }
+}
+
+let pur = null;
+async function purchaseForm(sid) {
+  let sups; try { sups = await api('/api/suppliers'); } catch (e) { return; }
+  if (!sups.length) { supplierForm(0, true); return; }
+  pur = { supplier_id: sid || '', lines: [], discount: '', paid: '' };
+  openModal('New purchase', `<div class="two"><div class="fld"><span class="lbl">Supplier</span><select id="pu_sup" onchange="pur.supplier_id=parseInt(this.value)||''"><option value="">Choose...</option>${sups.map(s => `<option value="${s.id}" ${s.id === sid ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
+      <div class="fld"><span class="lbl">Their bill number <small>(optional)</small></span><input id="pu_inv" maxlength="40"></div></div>
+    <div class="two"><div class="fld"><span class="lbl">Bill date</span><input id="pu_date" type="date" value="${todayIso}" max="${todayIso}"></div><div class="fld"><span class="lbl">Add an item</span><input id="pu_q" placeholder="Search item..." autocomplete="off" oninput="purSearch()"></div></div>
+    <div id="pu_res"></div><div id="pu_lines"></div>
+    <div class="sum"><span>Discount (\u20B9)</span><span style="width:120px"><input id="pu_disc" type="number" inputmode="decimal" min="0" step="any" oninput="pur.discount=this.value;purTotals()"></span></div>
+    <div class="sum t"><span>Total</span><span id="pu_tot"></span></div>
+    <div class="two" style="margin-top:8px"><div class="fld"><span class="lbl">Paid now (\u20B9) <small>- blank if on credit</small></span><input id="pu_paid" type="number" inputmode="decimal" min="0" step="any" oninput="pur.paid=this.value;purTotals()"></div><div class="fld"><span class="lbl">Paid by</span><select id="pu_mode">${modeOpts('CASH')}</select></div></div>
+    <div class="row" style="margin-bottom:8px"><button class="b sec sm" onclick="purPayAll()">Paid in full</button><span class="meta" id="pu_bal" style="flex:1;text-align:right"></span></div>
+    <div class="fld"><input id="pu_note" placeholder="Note (optional)" maxlength="200"></div><div class="err" id="pu_err"></div><button class="b full" onclick="savePurchase()">Save purchase</button>`);
+  purDraw();
+}
+function purSearch() {
+  const r = itemMatches($('pu_q').value);
+  $('pu_res').innerHTML = r.map(i => `<button class="res" onclick="purAdd(${i.id})"><span><b>${esc(i.name)}</b> ${esc(i.spec)}<small>${esc(i.brand)}</small></span><span class="rr">${qf(i.stock)} ${esc(i.unit)} in stock</span></button>`).join('');
+}
+function purAdd(id) {
+  const it = allItems.find(i => i.id === id); if (!it) return;
+  if (!pur.lines.some(l => l.item.id === id)) pur.lines.push({ item: it, qty: '1', rate: it.cost_price ? String(it.cost_price) : '' });
+  $('pu_q').value = ''; $('pu_res').innerHTML = ''; purDraw();
+}
+function purLine(i, k, v) { pur.lines[i][k] = v; purTotals(); }
+function purRm(i) { pur.lines.splice(i, 1); purDraw(); }
+function purCalc() {
+  const sub = r2(pur.lines.reduce((s, l) => s + r2(num(l.qty) * num(l.rate)), 0)), disc = r2(num(pur.discount)), total = r2(Math.max(0, sub - disc));
+  return { sub, disc, total, paid: r2(num(pur.paid)) };
+}
+function purPayAll() { pur.paid = String(purCalc().total); $('pu_paid').value = pur.paid; purTotals(); }
+function purDraw() {
+  $('pu_lines').innerHTML = pur.lines.map((l, i) => `<div class="line"><div class="lt"><div><b>${esc(l.item.name)}</b> ${esc(l.item.spec)}<small>${esc(l.item.brand)} \u00B7 GST ${l.item.gst_rate}%</small></div><button class="x" onclick="purRm(${i})" aria-label="Remove">\u00D7</button></div>
+    <div class="lg"><label>Qty (${esc(l.item.unit)})<input type="number" inputmode="decimal" min="0" step="${WHOLE.includes(l.item.unit) ? '1' : 'any'}" value="${esc(l.qty)}" oninput="purLine(${i},'qty',this.value)"></label>
+    <label>Price each, GST included<input type="number" inputmode="decimal" min="0" step="any" value="${esc(l.rate)}" oninput="purLine(${i},'rate',this.value)"></label><div class="amt" id="pl_${i}"></div></div></div>`).join('') || '<div class="empty">Search an item above to add what you bought.</div>';
+  purTotals();
+}
+function purTotals() {
+  const c = purCalc();
+  pur.lines.forEach((l, i) => { const el = $('pl_' + i); if (el) el.textContent = rupee(num(l.qty) * num(l.rate)); });
+  $('pu_tot').textContent = rupee(c.total);
+  $('pu_bal').textContent = c.total - c.paid > 0.004 ? `You will owe: ${rupee(c.total - c.paid)}` : '';
+}
+async function savePurchase() {
+  const c = purCalc();
+  if (!pur.supplier_id) { $('pu_err').textContent = 'Choose the supplier.'; return; }
+  if (!pur.lines.length) { $('pu_err').textContent = 'Add at least one item.'; return; }
+  if (pur.lines.some(l => num(l.qty) <= 0)) { $('pu_err').textContent = 'Enter a quantity for every item.'; return; }
+  try {
+    const p = await api('/api/purchases', { method: 'POST', body: { supplier_id: pur.supplier_id, invoice_no: $('pu_inv').value, purchase_date: $('pu_date').value || '', lines: pur.lines.map(l => ({ item_id: l.item.id, qty: num(l.qty), rate: num(l.rate) })),
+      discount: c.disc, paid: c.paid, mode: $('pu_mode').value, note: $('pu_note').value } });
+    await loadItems(); if (tab === 'buying') drawBuying(); else if (tab === 'stock') renderStock(); else if (tab === 'today') renderToday();
+    purchaseView(p.id);
+  } catch (e) { $('pu_err').textContent = e.message; }
+}
+async function purchaseView(id) {
+  let p; try { p = await api('/api/purchases/' + id); } catch (e) { return; }
+  const active = p.status === 'ACTIVE';
+  openModal(p.number + (!active ? ' (cancelled)' : ''), `<div class="meta">${fmt(p.purchase_date)} \u00B7 ${esc(p.supplier_name)}${p.invoice_no ? ' \u00B7 their bill ' + esc(p.invoice_no) : ''}</div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>${p.lines.map(l => `<tr><td>${esc(l.name)} ${esc(l.spec)}</td><td class="r">${qf(l.qty)} ${esc(l.unit)}</td><td class="r">${rupee(l.rate)}</td><td class="r">${rupee(l.line_total)}</td></tr>`).join('')}</tbody></table></div>
+    ${p.discount > 0 ? `<div class="sum"><span>Discount</span><span>- ${rupee(p.discount)}</span></div>` : ''}<div class="sum t"><span>Total</span><span>${rupee(p.total)}</span></div>
+    <div class="meta">Paid ${rupee(p.paid)} (${esc(p.mode.toLowerCase())}) \u00B7 GST inside ${rupee(p.gst)}${p.note ? ' \u00B7 ' + esc(p.note) : ''}${p.balance > 0.004 ? ` \u00B7 <b class="amb">still to pay ${rupee(p.balance)}</b>` : ''}</div>
+    ${active ? `<h3>Entered by mistake?</h3><div class="meta">Cancelling takes the stock back out. Money you already paid stays with the supplier as an advance. It cannot be cancelled once some of that stock is sold.</div><div class="row" style="margin-top:6px"><button class="b red" onclick="cancelPurchase(${p.id})">Cancel purchase</button></div>` : ''}<div class="err" id="pc_err"></div>`);
+}
+async function cancelPurchase(id) {
+  if (!confirm('Cancel this purchase? The stock will be taken back out.')) return;
+  try { await api(`/api/purchases/${id}/cancel`, { method: 'POST', body: {} }); await loadItems(); closeModal(); if (tab === 'buying') drawBuying(); } catch (e) { $('pc_err').textContent = e.message; }
+}
+
+// ================================================================ REPORTS
+let repFrom = '', repTo = '';
+const isoDate = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function repPreset(k) {
+  const t = new Date(todayIso + 'T00:00'), y = t.getFullYear(), m = t.getMonth();
+  if (k === 'today') { repFrom = repTo = todayIso; }
+  else if (k === 'month') { repFrom = isoDate(new Date(y, m, 1)); repTo = todayIso; }
+  else if (k === 'last') { repFrom = isoDate(new Date(y, m - 1, 1)); repTo = isoDate(new Date(y, m, 0)); }
+  else { repFrom = isoDate(new Date(m >= 3 ? y : y - 1, 3, 1)); repTo = todayIso; }          // financial year from 1 April
+  renderReports();
+}
+function setRep(k, v) { if (k === 'from') repFrom = v; else repTo = v; drawReports(); }
+function renderReports() {
+  if (!repFrom) { repFrom = isoDate(new Date(new Date(todayIso + 'T00:00').getFullYear(), new Date(todayIso + 'T00:00').getMonth(), 1)); repTo = todayIso; }
+  $('pane_reports').innerHTML = `<div class="chips">${[['today', 'Today'], ['month', 'This month'], ['last', 'Last month'], ['fy', 'This financial year']].map(([k, n]) => `<button class="chip" onclick="repPreset('${k}')">${n}</button>`).join('')}</div>
+    <div class="card"><div class="two"><div class="fld"><span class="lbl">From</span><input type="date" id="rp_from" value="${repFrom}" onchange="setRep('from',this.value)"></div><div class="fld"><span class="lbl">To</span><input type="date" id="rp_to" value="${repTo}" onchange="setRep('to',this.value)"></div></div></div><div id="repBody"></div>`;
+  drawReports();
+}
+const tbl = (head, rows) => `<div style="overflow-x:auto"><table><thead><tr>${head.map((h, i) => `<th class="${i ? 'r' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td class="${i ? 'r' : ''}">${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+async function drawReports() {
+  const q = `date_from=${repFrom}&date_to=${repTo}`;
+  let p, g; try { [p, g] = await Promise.all([api('/api/reports/profit?' + q), api('/api/reports/gst?' + q)]); } catch (e) { $('repBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  $('repBody').innerHTML = `<h3>Profit</h3><div class="stats">
+    <div class="stat"><b>${rupee(p.revenue)}</b><span>Sold (${p.bills} bills${p.returns ? ', ' + rupee(p.returns) + ' returned already taken off' : ''})</span></div>
+    <div class="stat"><b>${rupee(p.cost)}</b><span>What those goods cost you</span></div>
+    <div class="stat ${p.profit < 0 ? 'bad' : ''}"><b>${rupee(p.profit)}</b><span>Profit (${p.margin_pct}% of sales)</span></div>
+    <div class="stat"><b>${rupee(p.profit_ex_gst)}</b><span>Profit without GST <small>(if you claim GST credit on purchases)</small></span></div></div>
+    ${p.no_cost_lines ? `<div class="note">${p.no_cost_lines} item${p.no_cost_lines > 1 ? 's' : ''} sold had no buying price saved, so the profit shown is higher than the real one. Add buying prices in Stock.</div>` : ''}
+    ${p.by_category.length ? '<h3>By category</h3>' + tbl(['Category', 'Sold', 'Cost', 'Profit'], p.by_category.map(c => [esc(c.name), rupee(c.revenue), rupee(c.cost), `<b class="${c.profit < 0 ? 'red' : ''}">${rupee(c.profit)}</b>`])) : ''}
+    ${p.top_items.length ? '<h3>Best items by profit</h3>' + tbl(['Item', 'Qty', 'Sold', 'Profit'], p.top_items.map(c => [esc(c.name), qf(c.qty), rupee(c.revenue), `<b class="${c.profit < 0 ? 'red' : ''}">${rupee(c.profit)}</b>`])) : ''}
+    <h3>GST summary</h3><div class="stats">
+    <div class="stat"><b>${rupee(g.sales_taxable)}</b><span>Sales before GST</span></div>
+    <div class="stat"><b>${rupee(g.output_tax)}</b><span>GST collected from customers</span></div>
+    <div class="stat"><b>${rupee(g.input_tax)}</b><span>GST you paid on purchases</span></div>
+    <div class="stat ${g.net_tax > 0 ? 'hot' : ''}"><b>${rupee(Math.abs(g.net_tax))}</b><span>${g.net_tax >= 0 ? 'GST to pay (collected \u2212 paid)' : 'GST credit (paid more than collected)'}</span></div></div>
+    ${g.sales_by_rate.length ? tbl(['GST rate', 'Taxable', 'CGST', 'SGST', 'Total GST'], g.sales_by_rate.map(r => [r.rate + '%', rupee(r.taxable), rupee(r.cgst), rupee(r.sgst), rupee(r.gst)])) : '<div class="empty">No sales in this period.</div>'}
+    <div class="meta" style="margin:8px 0">${g.b2b.length} invoice${g.b2b.length === 1 ? '' : 's'} to GST-registered customers \u00B7 ${g.hsn.length} HSN code line${g.hsn.length === 1 ? '' : 's'} in the Excel file.</div>
+    <a class="b" href="/api/reports/gst.xlsx?${q}">Download GST summary (Excel)</a>
+    <p class="meta">This is a summary to hand to your accountant. It assumes every sale is inside your own state (GST split half CGST, half SGST). It does not file returns or make e-invoices.</p>`;
+}
+
+// =============================================================== SETTINGS
+function renderSettings() {
+  const s = settings, m = meInfo;
+  $('pane_settings').innerHTML = `<div class="card"><div class="fld"><span class="lbl">Shop name</span><input id="st_name" value="${esc(s.name)}" maxlength="60"></div>
+    <div class="two"><div class="fld"><span class="lbl">Mobile</span><input id="st_phone" value="${esc(s.phone)}" inputmode="numeric" maxlength="14"></div>
+      <div class="fld"><span class="lbl">GSTIN <small>(blank = cash memo)</small></span><input id="st_gstin" value="${esc(s.gstin)}" maxlength="15" style="text-transform:uppercase"></div></div>
+    <div class="fld"><span class="lbl">Address</span><input id="st_addr" value="${esc(s.address)}" maxlength="200"></div>
+    <div class="fld"><span class="lbl">Bottom line on the invoice</span><input id="st_foot" value="${esc(s.footer)}" maxlength="120"></div>
+    <div class="fld"><span class="lbl">Payment reminder message <small>- use {name} {shop} {amount}</small></span><textarea id="st_dues" rows="3" maxlength="400">${esc(s.dues_text)}</textarea></div>
+    <label class="row" style="margin-bottom:6px"><input type="checkbox" id="st_pub" style="width:auto" ${s.public_catalog ? 'checked' : ''}> Show a public price list page to customers</label>
+    <div class="meta" style="margin-bottom:10px">${s.public_catalog ? `Your page: <a href="/shop" target="_blank" rel="noopener">${esc(location.origin)}/shop</a> - names, sizes, brands, prices and in-stock or not. Never your buying prices or stock numbers.` : 'When on, anyone with the link can see item names, brands, prices and whether it is in stock. Never your buying prices or stock numbers.'}</div>
+    <div class="err" id="st_err"></div><button class="b full" onclick="saveSettings()">Save</button>
+    <p class="meta">Prices include GST and the invoice shows the GST inside the price. It does not file returns - check the format with your accountant.</p></div>
+    <h3>Counter staff</h3><div class="card"><div class="meta">${m.staff_enabled ? 'A counter-staff password is set. Staff can bill, take payments and look things up, but cannot see buying prices, profit, suppliers or settings, and cannot cancel or return bills.' : 'To let a helper bill without seeing buying prices or profit, the person who runs the server sets a second password (ELEC_STAFF_PASSWORD). Then the helper logs in with that password.'}</div></div>
+    <h3>Daily summary on Telegram</h3><div class="card"><div class="meta">${m.telegram ? `On: you get a short summary every day after ${m.digest_hour}:00.` : 'Off. The person who runs the server needs to set ELEC_TELEGRAM_TOKEN (from the Telegram bot called BotFather) and ELEC_TELEGRAM_CHAT.'}</div>
+      ${m.telegram ? '<button class="b sec" style="margin-top:8px" onclick="sendDigestTest()">Send one now</button><div class="err" id="dg_msg"></div>' : ''}</div>
+    <h3>Backup</h3><div class="card"><div class="meta">Download your data now and then and keep it somewhere safe (your own computer or Google Drive).</div>
+      <div class="bar2" style="margin-top:8px"><a class="b" href="/api/export/data.xlsx">All data as Excel</a><a class="b sec" href="/api/export/backup.db">Full backup file</a></div>
+      <div class="meta" style="margin-top:6px">The Excel file is for reading and sharing. The backup file is an exact copy of the database for restoring the shop.</div></div>`;
+}
+async function saveSettings() {
+  const phone = $('st_phone').value.trim();
+  if (phone && !PHONE_RE.test(digits(phone))) { $('st_err').textContent = 'Enter a valid 10-digit mobile number'; return; }
+  try { settings = await api('/api/owner/settings', { method: 'POST', body: { name: $('st_name').value, phone: phone ? digits(phone) : '', address: $('st_addr').value, gstin: $('st_gstin').value.trim().toUpperCase(), footer: $('st_foot').value, dues_text: $('st_dues').value, public_catalog: $('st_pub').checked } });
+    $('shopTitle').textContent = settings.name; document.title = settings.name; renderSettings(); $('st_err').style.color = 'var(--ok)'; $('st_err').textContent = 'Saved'; setTimeout(() => { if ($('st_err')) { $('st_err').textContent = ''; $('st_err').style.color = ''; } }, 2000); }
+  catch (e) { $('st_err').style.color = ''; $('st_err').textContent = e.message; }
+}
+async function sendDigestTest() {
+  const el = $('dg_msg'); el.style.color = ''; el.textContent = 'Sending...';
+  try { await api('/api/owner/digest/test', { method: 'POST' }); el.style.color = 'var(--ok)'; el.textContent = 'Sent. Check Telegram.'; }
+  catch (e) { el.style.color = ''; el.textContent = e.message; }
+}
+
+start();
+
+</script>
+</body>
+</html>

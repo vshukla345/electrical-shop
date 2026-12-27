@@ -1,13 +1,17 @@
 """Mini-ERP for an electrical goods / automation shop.
 
-FastAPI + SQLite. One owner (password protected) works on "/":
-  * Stock       - items with spec and brand (wire 1.5 sq mm, MCB 16A ...), low-stock alerts, stock in/out history
-  * Billing     - counter bill with GST included in the price, stock goes down automatically
-  * Khata       - credit customers (electricians, contractors): what they owe, payments, WhatsApp reminder
+FastAPI + SQLite. The owner (password) works on "/"; counter staff can use a second password with fewer rights.
+  * Stock       - items with spec, brand and barcode, low-stock alerts, stock in/out history, coil -> metre packs
+  * Billing     - counter bill with GST included in the price, per-customer special rates, quotations that become bills
+  * Khata       - credit customers (electricians, contractors): what they owe, payments, WhatsApp reminder queue
+  * Returns     - credit notes for goods brought back (stock goes back, balance or refund adjusted)
+  * Buying      - suppliers, purchase bills (stock + average buying price) and what the shop owes
+  * Reports     - profit, and a GST summary for the accountant (Excel); data and database backup downloads
   * Warranty    - find a sold product by serial number or customer phone and see if it is still covered
+  * Optional    - a public price-list page (/shop) and a daily summary to the owner on Telegram
 
 Prices are GST-inclusive (MRP style). The invoice shows the taxable value and the GST inside the price.
-Nothing here files GST returns - check the invoice format with your accountant.
+Nothing here files GST returns or makes e-invoices - the GST report is a summary to hand to an accountant.
 """
 import calendar
 import csv
@@ -19,7 +23,11 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
 import zipfile
 import xml.etree.ElementTree as ET
 from collections import defaultdict, deque
@@ -30,6 +38,8 @@ from typing import Literal
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
+from xml.sax.saxutils import escape as xml_escape
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 BASE = Path(__file__).parent
@@ -39,6 +49,16 @@ ENV_NAME = os.environ.get("ELEC_NAME", "").strip()
 ENV_PHONE = os.environ.get("ELEC_PHONE", "").strip()
 ENV_ADDRESS = os.environ.get("ELEC_ADDRESS", "").strip()
 ENV_GSTIN = os.environ.get("ELEC_GSTIN", "").strip().upper()
+# Counter staff: a second password that can bill but cannot see buying prices, profit, suppliers or settings.
+STAFF_PASSWORD = os.environ.get("ELEC_STAFF_PASSWORD", "")
+# Optional daily summary for the owner on Telegram (the owner makes a bot with @BotFather).
+TELEGRAM_TOKEN = os.environ.get("ELEC_TELEGRAM_TOKEN", "").strip()
+TELEGRAM_CHAT = os.environ.get("ELEC_TELEGRAM_CHAT", "").strip()
+TELEGRAM_API = os.environ.get("ELEC_TELEGRAM_API", "https://api.telegram.org").rstrip("/")
+try:
+    DIGEST_HOUR = max(0, min(23, int(os.environ.get("ELEC_DIGEST_HOUR", "9") or 9)))
+except ValueError:
+    DIGEST_HOUR = 9
 
 IST = timezone(timedelta(hours=5, minutes=30))          # India has no daylight saving
 GST_RATES = (0, 0.25, 3, 5, 12, 18, 28)
@@ -54,6 +74,9 @@ DEFAULT_DUES_TEXT = ("Hello {name}, this is a gentle reminder from {shop}. "
 
 if OWNER_PASSWORD == "elec12345":
     print("WARNING: using the default owner password - set ELEC_OWNER_PASSWORD before going online")
+if STAFF_PASSWORD and STAFF_PASSWORD == OWNER_PASSWORD:
+    print("WARNING: ELEC_STAFF_PASSWORD equals the owner password - staff login is switched off")
+    STAFF_PASSWORD = ""
 
 app = FastAPI(title="Electrical shop", docs_url=None, redoc_url=None)
 
@@ -114,7 +137,60 @@ def get_settings(con) -> dict:
         "gstin": meta_get(con, "gstin", ENV_GSTIN),
         "footer": meta_get(con, "footer", "Thank you for your purchase!"),
         "dues_text": meta_get(con, "dues_text") or DEFAULT_DUES_TEXT,
+        "public_catalog": meta_get(con, "public_catalog") == "1",
     }
+
+
+MORE_TABLES = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_items_barcode ON items(barcode) WHERE barcode != '';
+CREATE TABLE IF NOT EXISTS suppliers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', gstin TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', opening_balance REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS purchases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+    invoice_no TEXT NOT NULL DEFAULT '', purchase_date TEXT NOT NULL, subtotal REAL NOT NULL, discount REAL NOT NULL DEFAULT 0,
+    total REAL NOT NULL, taxable REAL NOT NULL, gst REAL NOT NULL, paid REAL NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'CASH',
+    note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ACTIVE', cancelled_at TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS purchase_lines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, purchase_id INTEGER NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items(id), name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', brand TEXT NOT NULL DEFAULT '',
+    unit TEXT NOT NULL, qty REAL NOT NULL, rate REAL NOT NULL, gst_rate REAL NOT NULL, hsn TEXT NOT NULL DEFAULT '',
+    line_total REAL NOT NULL, taxable REAL NOT NULL, gst REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS supplier_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+    purchase_id INTEGER REFERENCES purchases(id), amount REAL NOT NULL, mode TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+    paid_on TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS credit_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, bill_id INTEGER NOT NULL REFERENCES bills(id), customer_id INTEGER REFERENCES customers(id),
+    customer_name TEXT NOT NULL DEFAULT '', customer_phone TEXT NOT NULL DEFAULT '', customer_gstin TEXT NOT NULL DEFAULT '',
+    note_date TEXT NOT NULL, total REAL NOT NULL, taxable REAL NOT NULL, gst REAL NOT NULL, refund REAL NOT NULL DEFAULT 0,
+    mode TEXT NOT NULL DEFAULT 'CASH', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS credit_note_lines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER NOT NULL REFERENCES credit_notes(id) ON DELETE CASCADE,
+    bill_line_id INTEGER NOT NULL REFERENCES bill_lines(id), item_id INTEGER NOT NULL REFERENCES items(id),
+    name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', brand TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL, qty REAL NOT NULL,
+    gst_rate REAL NOT NULL, hsn TEXT NOT NULL DEFAULT '', line_total REAL NOT NULL, taxable REAL NOT NULL, gst REAL NOT NULL,
+    cost REAL NOT NULL DEFAULT 0, restock INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS quotes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER REFERENCES customers(id),
+    customer_name TEXT NOT NULL DEFAULT '', customer_phone TEXT NOT NULL DEFAULT '', quote_date TEXT NOT NULL, valid_until TEXT NOT NULL,
+    subtotal REAL NOT NULL, discount REAL NOT NULL DEFAULT 0, total REAL NOT NULL, taxable REAL NOT NULL, gst REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'OPEN', bill_id INTEGER, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS quote_lines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, quote_id INTEGER NOT NULL REFERENCES quotes(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items(id), name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', brand TEXT NOT NULL DEFAULT '',
+    unit TEXT NOT NULL, qty REAL NOT NULL, rate REAL NOT NULL, gst_rate REAL NOT NULL, hsn TEXT NOT NULL DEFAULT '',
+    line_total REAL NOT NULL, taxable REAL NOT NULL, gst REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS customer_prices (
+    customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, price REAL NOT NULL, PRIMARY KEY (customer_id, item_id));
+CREATE INDEX IF NOT EXISTS idx_cnl_billline ON credit_note_lines(bill_line_id);
+CREATE INDEX IF NOT EXISTS idx_cn_bill ON credit_notes(bill_id);
+CREATE INDEX IF NOT EXISTS idx_cn_cust ON credit_notes(customer_id);
+CREATE INDEX IF NOT EXISTS idx_pur_sup ON purchases(supplier_id);
+CREATE INDEX IF NOT EXISTS idx_suppay_sup ON supplier_payments(supplier_id);
+CREATE INDEX IF NOT EXISTS idx_quotes_status ON quotes(status);
+"""
 
 
 def init_db() -> None:
@@ -177,9 +253,13 @@ def init_db() -> None:
         for table, col, ddl in (
                 ("items", "parent_id", "INTEGER REFERENCES items(id) ON DELETE SET NULL"),
                 ("items", "parent_qty", "REAL NOT NULL DEFAULT 0"),
-                ("customers", "opening_balance", "REAL NOT NULL DEFAULT 0")):
+                ("customers", "opening_balance", "REAL NOT NULL DEFAULT 0"),
+                ("customers", "last_reminded", "TEXT"),
+                ("items", "barcode", "TEXT NOT NULL DEFAULT ''"),
+                ("bill_lines", "cost", "REAL NOT NULL DEFAULT 0")):
             if col not in [r["name"] for r in con.execute(f"PRAGMA table_info({table})")]:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        con.executescript(MORE_TABLES)
         if not meta_get(con, "name") and ENV_NAME:
             meta_set(con, "name", ENV_NAME)
 
@@ -192,12 +272,26 @@ def owner_token() -> str:
     return hmac.new(OWNER_PASSWORD.encode(), b"elec-owner", hashlib.sha256).hexdigest()
 
 
-def require_owner(owner: str | None = Cookie(default=None)):
-    if not owner or not hmac.compare_digest(owner, owner_token()):
-        raise HTTPException(401, "Owner login required")
+def staff_token() -> str:
+    return hmac.new(STAFF_PASSWORD.encode(), b"elec-staff", hashlib.sha256).hexdigest()
 
 
-OWN = [Depends(require_owner)]
+def get_role(owner: str | None = Cookie(default=None), staff: str | None = Cookie(default=None)) -> str:
+    """'owner' or 'staff'; anyone else is logged out."""
+    if owner and hmac.compare_digest(owner, owner_token()):
+        return "owner"
+    if STAFF_PASSWORD and staff and hmac.compare_digest(staff, staff_token()):
+        return "staff"
+    raise HTTPException(401, "Login required")
+
+
+def require_owner(role: str = Depends(get_role)):
+    if role != "owner":
+        raise HTTPException(403, "Only the owner can do this")
+
+
+OWN = [Depends(require_owner)]        # owner only
+USER = [Depends(get_role)]            # owner or counter staff
 _hits: dict[str, deque] = defaultdict(deque)
 
 
@@ -242,15 +336,25 @@ def money(v: float) -> float:
 
 
 def balance_sql(alias: str = "c") -> str:
+    """What the customer owes: old balance + bills - payments - credit notes + refunds already paid out."""
     return (f"({alias}.opening_balance + COALESCE((SELECT SUM(total) FROM bills b WHERE b.customer_id={alias}.id AND b.status='ACTIVE'),0)"
-            f" - COALESCE((SELECT SUM(amount) FROM payments p WHERE p.customer_id={alias}.id),0))")
+            f" - COALESCE((SELECT SUM(amount) FROM payments p WHERE p.customer_id={alias}.id),0)"
+            f" - COALESCE((SELECT SUM(total - refund) FROM credit_notes n WHERE n.customer_id={alias}.id),0))")
 
 
-def item_view(r) -> dict:
+def supplier_balance_sql(alias: str = "s") -> str:
+    """What we owe the supplier."""
+    return (f"({alias}.opening_balance + COALESCE((SELECT SUM(total) FROM purchases p WHERE p.supplier_id={alias}.id AND p.status='ACTIVE'),0)"
+            f" - COALESCE((SELECT SUM(amount) FROM supplier_payments x WHERE x.supplier_id={alias}.id),0))")
+
+
+def item_view(r, role: str = "owner") -> dict:
     d = dict(r)
     d["active"] = bool(d["active"])
     d["low"] = d["stock"] <= d["low_stock"] and d["low_stock"] > 0
     d["out"] = d["stock"] <= 0
+    if role != "owner":
+        d["cost_price"] = 0                       # counter staff never see what the shop pays
     return d
 
 
@@ -264,7 +368,11 @@ def bill_number(bill_id: int) -> str:
     return f"INV-{bill_id:05d}"
 
 
-def get_bill(con, bill_id: int) -> dict:
+def credit_number(note_id: int) -> str:
+    return f"CN-{note_id:05d}"
+
+
+def get_bill(con, bill_id: int, role: str = "owner") -> dict:
     b = con.execute("SELECT * FROM bills WHERE id=?", (bill_id,)).fetchone()
     if not b:
         raise HTTPException(404, "Bill not found")
@@ -272,6 +380,14 @@ def get_bill(con, bill_id: int) -> dict:
     d["number"] = bill_number(d["id"])
     d["balance"] = r2(d["total"] - d["paid"]) if d["status"] == "ACTIVE" else 0
     d["lines"] = [dict(x) for x in con.execute("SELECT * FROM bill_lines WHERE bill_id=? ORDER BY id", (bill_id,))]
+    for ln in d["lines"]:      # how much of each line has already been returned
+        r = con.execute("SELECT COALESCE(SUM(qty),0) q FROM credit_note_lines WHERE bill_line_id=?", (ln["id"],)).fetchone()
+        ln["returned_qty"] = r3(r["q"])
+        if role != "owner":
+            ln["cost"] = 0
+    d["credit_notes"] = [{"id": n["id"], "number": credit_number(n["id"]), "date": n["note_date"], "total": n["total"], "refund": n["refund"]}
+                         for n in con.execute("SELECT * FROM credit_notes WHERE bill_id=? ORDER BY id", (bill_id,))]
+    d["returned"] = r2(sum(n["total"] for n in d["credit_notes"]))
     return d
 
 
@@ -287,6 +403,7 @@ class SettingsIn(BaseModel):
     gstin: str = Field(default="", max_length=15)
     footer: str = Field(default="", max_length=120)
     dues_text: str = Field(default="", max_length=400)
+    public_catalog: bool = False
 
     @field_validator("name", "address", "footer")
     @classmethod
@@ -319,6 +436,7 @@ class ItemIn(BaseModel):
     low_stock: float = Field(default=0, ge=0, le=1_000_000)
     opening_stock: float = Field(default=0, ge=0, le=1_000_000)
     active: bool = True
+    barcode: str = Field(default="", max_length=40)
     parent_id: int | None = None                       # this item is cut from a bigger pack (a coil -> metres)
     parent_qty: float = Field(default=0, ge=0, le=100_000)   # how many of THIS item one pack holds
 
@@ -326,6 +444,14 @@ class ItemIn(BaseModel):
     @classmethod
     def _clean(cls, v):
         return clean_text(v)
+
+    @field_validator("barcode")
+    @classmethod
+    def _barcode(cls, v):
+        v = (v or "").strip()
+        if v and not re.fullmatch(r"[A-Za-z0-9._/\-]{3,40}", v):
+            raise ValueError("Barcode may contain only letters, digits and . _ - / (3 to 40 characters)")
+        return v
 
     @field_validator("hsn")
     @classmethod
@@ -393,6 +519,7 @@ class LineIn(BaseModel):
 
 class BillIn(BaseModel):
     customer_id: int | None = None
+    quote_id: int | None = None
     lines: list[LineIn] = Field(min_length=1, max_length=60)
     discount: float = Field(default=0, ge=0, le=MAX_MONEY)
     paid: float = Field(default=0, ge=0, le=MAX_MONEY)
@@ -419,23 +546,32 @@ class PaymentIn(BaseModel):
 @app.post("/api/owner/login")
 def login(body: LoginIn, request: Request, response: Response):
     rate_limit("login", client_ip(request), limit=8, window=300)
-    if not hmac.compare_digest(body.password, OWNER_PASSWORD):
+    pw = body.password.encode("utf-8")
+    is_owner = hmac.compare_digest(pw, OWNER_PASSWORD.encode("utf-8"))
+    is_staff = bool(STAFF_PASSWORD) and hmac.compare_digest(pw, STAFF_PASSWORD.encode("utf-8"))
+    if not (is_owner or is_staff):
         raise HTTPException(401, "Wrong password")
-    response.set_cookie("owner", owner_token(), httponly=True, samesite="lax",
-                        secure=request.url.scheme == "https", max_age=60 * 60 * 24 * 30)
-    return {"ok": True}
+    name, token, other = ("owner", owner_token(), "staff") if is_owner else ("staff", staff_token(), "owner")
+    response.set_cookie(name, token, httponly=True, samesite="lax", secure=request.url.scheme == "https", max_age=60 * 60 * 24 * 30)
+    response.delete_cookie(other)
+    return {"ok": True, "role": name}
 
 
 @app.post("/api/owner/logout")
 def logout(response: Response):
     response.delete_cookie("owner")
+    response.delete_cookie("staff")
     return {"ok": True}
 
 
-@app.get("/api/owner/me", dependencies=OWN)
-def me():
+@app.get("/api/owner/me", dependencies=USER)
+def me(role: str = Depends(get_role)):
     with db() as con:
-        return {"ok": True, "settings": get_settings(con), "units": UNITS, "gst_rates": GST_RATES, "modes": MODES}
+        st = get_settings(con)
+        if role != "owner":
+            st = {k: st[k] for k in ("name", "phone", "address", "gstin", "footer")}
+        return {"ok": True, "role": role, "settings": st, "units": UNITS, "gst_rates": GST_RATES, "modes": MODES,
+                "today": today().isoformat(), "staff_enabled": bool(STAFF_PASSWORD), "telegram": bool(TELEGRAM_TOKEN and TELEGRAM_CHAT), "digest_hour": DIGEST_HOUR}
 
 
 @app.get("/api/owner/settings", dependencies=OWN)
@@ -449,12 +585,13 @@ def settings_set(body: SettingsIn):
     with db() as con:
         for k in ("name", "phone", "address", "gstin", "footer", "dues_text"):
             meta_set(con, k, getattr(body, k))
+        meta_set(con, "public_catalog", "1" if body.public_catalog else "0")
         return get_settings(con)
 
 
 # ------------------------------------------------------------------ items
-@app.get("/api/items", dependencies=OWN)
-def items_list(q: str = "", low: bool = False, include_inactive: bool = False):
+@app.get("/api/items")
+def items_list(q: str = "", low: bool = False, include_inactive: bool = False, role: str = Depends(get_role)):
     sql = "SELECT * FROM items WHERE 1=1"
     args: list = []
     if not include_inactive:
@@ -462,11 +599,18 @@ def items_list(q: str = "", low: bool = False, include_inactive: bool = False):
     if low:
         sql += " AND low_stock>0 AND stock<=low_stock"
     for word in clean_text(q).lower().split()[:5]:
-        sql += " AND (lower(name||' '||spec||' '||brand||' '||category||' '||hsn) LIKE ?)"
+        sql += " AND (lower(name||' '||spec||' '||brand||' '||category||' '||hsn||' '||barcode) LIKE ?)"
         args.append(f"%{word}%")
     sql += " ORDER BY category, name, spec LIMIT 5000"
     with db() as con:
-        return [item_view(r) for r in con.execute(sql, args)]
+        return [item_view(r, role) for r in con.execute(sql, args)]
+
+
+def _dup_item_message(e: Exception, other: bool = False) -> str:
+    if "barcode" in str(e):
+        return "This barcode is already used by another item"
+    return ("Another item with the same name, spec and brand already exists" if other
+            else "This item (same name, spec and brand) already exists")
 
 
 def check_parent(con, body: ItemIn, item_id: int | None = None) -> float:
@@ -491,13 +635,13 @@ def _insert_item(con, body: ItemIn) -> int:
     try:
         cur = con.execute(
             """INSERT INTO items(name,spec,brand,category,unit,sell_price,cost_price,gst_rate,hsn,warranty_months,
-                                 low_stock,stock,active,created_at,parent_id,parent_qty)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                 low_stock,stock,active,created_at,parent_id,parent_qty,barcode)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (body.name, body.spec, body.brand, body.category, body.unit, r2(body.sell_price), r2(body.cost_price),
              body.gst_rate, body.hsn, body.warranty_months, r3(body.low_stock), r3(body.opening_stock),
-             1 if body.active else 0, now_iso(), body.parent_id, r3(body.parent_qty) if body.parent_id else 0))
-    except sqlite3.IntegrityError:
-        raise HTTPException(409, "This item (same name, spec and brand) already exists")
+             1 if body.active else 0, now_iso(), body.parent_id, r3(body.parent_qty) if body.parent_id else 0, body.barcode))
+    except sqlite3.IntegrityError as e:
+        raise HTTPException(409, _dup_item_message(e))
     if body.opening_stock > 0:
         con.execute("INSERT INTO stock_moves(item_id,qty,reason,note,created_at) VALUES (?,?,?,?,?)",
                     (cur.lastrowid, r3(body.opening_stock), "OPENING", "Opening stock", now_iso()))
@@ -544,12 +688,12 @@ def item_update(item_id: int, body: ItemIn):
         try:
             con.execute(
                 """UPDATE items SET name=?,spec=?,brand=?,category=?,unit=?,sell_price=?,cost_price=?,gst_rate=?,hsn=?,
-                          warranty_months=?,low_stock=?,active=?,parent_id=?,parent_qty=? WHERE id=?""",
+                          warranty_months=?,low_stock=?,active=?,parent_id=?,parent_qty=?,barcode=? WHERE id=?""",
                 (body.name, body.spec, body.brand, body.category, body.unit, r2(body.sell_price), r2(body.cost_price),
                  body.gst_rate, body.hsn, body.warranty_months, r3(body.low_stock), 1 if body.active else 0,
-                 body.parent_id, pq, item_id))
-        except sqlite3.IntegrityError:
-            raise HTTPException(409, "Another item with the same name, spec and brand already exists")
+                 body.parent_id, pq, body.barcode, item_id))
+        except sqlite3.IntegrityError as e:
+            raise HTTPException(409, _dup_item_message(e, other=True))
         return item_view(con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone())
 
 
@@ -558,8 +702,9 @@ def item_delete(item_id: int):
     with db() as con:
         if not con.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone():
             raise HTTPException(404, "Item not found")
-        if con.execute("SELECT 1 FROM bill_lines WHERE item_id=? LIMIT 1", (item_id,)).fetchone():
-            raise HTTPException(409, "This item was sold before, so it cannot be deleted. Mark it inactive instead.")
+        for table in ("bill_lines", "purchase_lines", "quote_lines"):
+            if con.execute(f"SELECT 1 FROM {table} WHERE item_id=? LIMIT 1", (item_id,)).fetchone():
+                raise HTTPException(409, "This item is used in bills, purchases or quotations, so it cannot be deleted. Mark it inactive instead.")
         con.execute("DELETE FROM items WHERE id=?", (item_id,))
         return {"ok": True}
 
@@ -602,8 +747,12 @@ def item_open_pack(item_id: int, body: OpenPackIn):
         if r3(parent["stock"]) < body.packs:
             raise HTTPException(409, f"Only {parent['stock']:g} {parent['unit']} of {parent['name']} {parent['spec']} left to open".replace("  ", " "))
         added = r3(body.packs * child["parent_qty"])
+        new_cost = child["cost_price"]
+        if parent["cost_price"] > 0:           # cost of a metre = cost of a coil / metres in it, averaged with what is there
+            per = parent["cost_price"] / child["parent_qty"]
+            new_cost = round((child["stock"] * child["cost_price"] + added * per) / (child["stock"] + added), 4) if child["stock"] > 0 and child["cost_price"] > 0 else round(per, 4)
         con.execute("UPDATE items SET stock=? WHERE id=?", (r3(parent["stock"] - body.packs), parent["id"]))
-        con.execute("UPDATE items SET stock=? WHERE id=?", (r3(child["stock"] + added), item_id))
+        con.execute("UPDATE items SET stock=?, cost_price=? WHERE id=?", (r3(child["stock"] + added), new_cost, item_id))
         label = " ".join(x for x in (child["name"], child["spec"]) if x)
         con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
                     (parent["id"], -body.packs, "OPEN", label, "Pack opened", now_iso()))
@@ -621,7 +770,7 @@ def item_moves(item_id: int):
 
 
 # -------------------------------------------------------------- customers
-@app.get("/api/customers", dependencies=OWN)
+@app.get("/api/customers", dependencies=USER)
 def customers_list(q: str = "", owing: bool = False):
     sql = f"SELECT c.*, {balance_sql()} AS balance, (SELECT MAX(bill_date) FROM bills b WHERE b.customer_id=c.id AND b.status='ACTIVE') AS last_bill FROM customers c WHERE 1=1"
     args: list = []
@@ -636,19 +785,19 @@ def customers_list(q: str = "", owing: bool = False):
     return rows
 
 
-@app.post("/api/customers", status_code=201, dependencies=OWN)
-def customer_create(body: CustomerIn):
+@app.post("/api/customers", status_code=201)
+def customer_create(body: CustomerIn, role: str = Depends(get_role)):
     with db() as con:
         try:
             cur = con.execute("INSERT INTO customers(name,phone,kind,address,gstin,notes,created_at,opening_balance) VALUES (?,?,?,?,?,?,?,?)",
-                              (body.name, body.phone, body.kind, body.address, body.gstin, body.notes, now_iso(), r2(body.opening_balance)))
+                              (body.name, body.phone, body.kind, body.address, body.gstin, body.notes, now_iso(), r2(body.opening_balance) if role == "owner" else 0))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "A customer with this mobile number already exists")
         r = con.execute(f"SELECT c.*, {balance_sql()} AS balance FROM customers c WHERE id=?", (cur.lastrowid,)).fetchone()
         return customer_view(r)
 
 
-@app.get("/api/customers/{cid}", dependencies=OWN)
+@app.get("/api/customers/{cid}", dependencies=USER)
 def customer_get(cid: int):
     with db() as con:
         r = con.execute(f"SELECT c.*, {balance_sql()} AS balance FROM customers c WHERE id=?", (cid,)).fetchone()
@@ -663,6 +812,12 @@ def customer_get(cid: int):
             entries.append({"type": "PAYMENT", "id": p["id"], "date": p["paid_on"], "at": p["created_at"],
                             "label": f"Received ({p['mode'].title()})" + (f" - {p['note']}" if p["note"] else ""),
                             "amount": -p["amount"], "cancelled": False})
+        for n in con.execute("SELECT * FROM credit_notes WHERE customer_id=?", (cid,)):
+            entries.append({"type": "CREDIT", "id": n["id"], "date": n["note_date"], "at": n["created_at"],
+                            "label": f"Return {credit_number(n['id'])}", "amount": -n["total"], "cancelled": False})
+            if n["refund"]:
+                entries.append({"type": "REFUND", "id": n["id"], "date": n["note_date"], "at": n["created_at"],
+                                "label": f"Refund paid back ({credit_number(n['id'])})", "amount": n["refund"], "cancelled": False})
         if r["opening_balance"]:
             entries.append({"type": "OPENING", "id": 0, "date": r["created_at"][:10], "at": r["created_at"],
                             "label": "Old balance (before this app)", "amount": r["opening_balance"], "cancelled": False})
@@ -690,14 +845,14 @@ def customer_delete(cid: int):
         cu = con.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
         if not cu:
             raise HTTPException(404, "Customer not found")
-        if (cu["opening_balance"] or con.execute("SELECT 1 FROM bills WHERE customer_id=? LIMIT 1", (cid,)).fetchone()
-                or con.execute("SELECT 1 FROM payments WHERE customer_id=? LIMIT 1", (cid,)).fetchone()):
-            raise HTTPException(409, "This customer has bills, payments or an old balance, so the record must be kept")
+        if (cu["opening_balance"] or any(con.execute(f"SELECT 1 FROM {t} WHERE customer_id=? LIMIT 1", (cid,)).fetchone()
+                                         for t in ("bills", "payments", "credit_notes", "quotes"))):
+            raise HTTPException(409, "This customer has bills, payments, returns, quotations or an old balance, so the record must be kept")
         con.execute("DELETE FROM customers WHERE id=?", (cid,))
         return {"ok": True}
 
 
-@app.post("/api/customers/{cid}/payments", status_code=201, dependencies=OWN)
+@app.post("/api/customers/{cid}/payments", status_code=201, dependencies=USER)
 def customer_payment(cid: int, body: PaymentIn):
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
@@ -714,9 +869,87 @@ def customer_payment(cid: int, body: PaymentIn):
         return {"ok": True, "balance": r2(owed - body.amount)}
 
 
+@app.post("/api/customers/{cid}/reminded", dependencies=OWN)
+def customer_reminded(cid: int):
+    """The owner tapped the WhatsApp reminder: remember it so the queue moves on to the next person."""
+    with db() as con:
+        if not con.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
+            raise HTTPException(404, "Customer not found")
+        con.execute("UPDATE customers SET last_reminded=? WHERE id=?", (today().isoformat(), cid))
+        return {"ok": True}
+
+
+class PriceIn(BaseModel):
+    price: float = Field(ge=0, le=MAX_MONEY)
+
+
+@app.get("/api/customers/{cid}/prices", dependencies=USER)
+def customer_prices(cid: int):
+    with db() as con:
+        return [dict(r) for r in con.execute("SELECT item_id, price FROM customer_prices WHERE customer_id=?", (cid,))]
+
+
+@app.put("/api/customers/{cid}/prices/{item_id}", dependencies=OWN)
+def customer_price_set(cid: int, item_id: int, body: PriceIn):
+    with db() as con:
+        if not con.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
+            raise HTTPException(404, "Customer not found")
+        if not con.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone():
+            raise HTTPException(404, "Item not found")
+        con.execute("INSERT OR REPLACE INTO customer_prices(customer_id,item_id,price) VALUES (?,?,?)", (cid, item_id, r2(body.price)))
+        return {"ok": True}
+
+
+@app.delete("/api/customers/{cid}/prices/{item_id}", dependencies=OWN)
+def customer_price_clear(cid: int, item_id: int):
+    with db() as con:
+        con.execute("DELETE FROM customer_prices WHERE customer_id=? AND item_id=?", (cid, item_id))
+        return {"ok": True}
+
+
 # ------------------------------------------------------------------ bills
-@app.post("/api/bills", status_code=201, dependencies=OWN)
-def bill_create(body: BillIn):
+def load_items(con, lines):
+    """Find every item on a document. Returns ({id: row}, {id: total qty}) and checks the basics."""
+    need: dict[int, float] = defaultdict(float)
+    items: dict[int, sqlite3.Row] = {}
+    for ln in lines:
+        it = items.get(ln.item_id) or con.execute("SELECT * FROM items WHERE id=?", (ln.item_id,)).fetchone()
+        if not it:
+            raise HTTPException(404, f"Item {ln.item_id} not found")
+        if not it["active"]:
+            raise HTTPException(409, f"{it['name']} is marked inactive")
+        if it["unit"] in WHOLE_UNITS and ln.qty != int(ln.qty):
+            raise HTTPException(422, f"{it['name']} is sold in '{it['unit']}' - use a whole number")
+        items[ln.item_id] = it
+        need[ln.item_id] += ln.qty
+    return items, need
+
+
+def price_lines(items, lines, discount: float, special: dict | None = None):
+    """Work out line amounts, the discount share and the GST inside each line. Prices include GST."""
+    special = special or {}
+    out = []
+    for ln in lines:
+        it = items[ln.item_id]
+        rate = r2(ln.rate if ln.rate is not None else special.get(ln.item_id, it["sell_price"]))
+        out.append({"it": it, "qty": r3(ln.qty), "rate": rate, "serial": getattr(ln, "serial", ""), "total": r2(ln.qty * rate)})
+    subtotal = r2(sum(x["total"] for x in out))
+    discount = r2(discount)
+    if discount > subtotal:
+        raise HTTPException(422, "Discount is more than the bill amount")
+    given = 0.0
+    for i, x in enumerate(out):        # spread the discount so GST is worked out on what the customer really pays
+        share = r2(discount - given) if i == len(out) - 1 else r2(discount * x["total"] / subtotal) if subtotal else 0
+        given = r2(given + share)
+        net = r2(x["total"] - share)
+        x["taxable"] = r2(net / (1 + x["it"]["gst_rate"] / 100))
+        x["gst"] = r2(net - x["taxable"])
+    return out, {"subtotal": subtotal, "discount": discount, "total": r2(subtotal - discount),
+                 "taxable": r2(sum(x["taxable"] for x in out)), "gst": r2(sum(x["gst"] for x in out))}
+
+
+@app.post("/api/bills", status_code=201)
+def bill_create(body: BillIn, role: str = Depends(get_role)):
     with db() as con:
         con.execute("BEGIN IMMEDIATE")                        # one bill at a time, so stock cannot be sold twice
         cust = None
@@ -724,49 +957,24 @@ def bill_create(body: BillIn):
             cust = con.execute("SELECT * FROM customers WHERE id=?", (body.customer_id,)).fetchone()
             if not cust:
                 raise HTTPException(404, "Customer not found")
+        quote = None
+        if body.quote_id is not None:
+            quote = con.execute("SELECT * FROM quotes WHERE id=?", (body.quote_id,)).fetchone()
+            if not quote:
+                raise HTTPException(404, "Quotation not found")
+            if quote["status"] != "OPEN":
+                raise HTTPException(409, "This quotation is already used or cancelled")
 
-        # load items and check stock (the same item may appear on several lines)
-        need: dict[int, float] = defaultdict(float)
-        items: dict[int, sqlite3.Row] = {}
-        for ln in body.lines:
-            it = items.get(ln.item_id) or con.execute("SELECT * FROM items WHERE id=?", (ln.item_id,)).fetchone()
-            if not it:
-                raise HTTPException(404, f"Item {ln.item_id} not found")
-            if not it["active"]:
-                raise HTTPException(409, f"{it['name']} is marked inactive")
-            if it["unit"] in WHOLE_UNITS and ln.qty != int(ln.qty):
-                raise HTTPException(422, f"{it['name']} is sold in '{it['unit']}' - use a whole number")
-            items[ln.item_id] = it
-            need[ln.item_id] += ln.qty
+        items, need = load_items(con, body.lines)
         for iid, q in need.items():
             if r3(q) > r3(items[iid]["stock"]):
                 it = items[iid]
                 label = " ".join(x for x in (it["name"], it["spec"]) if x)
                 raise HTTPException(409, f"Only {it['stock']:g} {it['unit']} of {label} in stock")
-
-        lines = []
-        for ln in body.lines:
-            it = items[ln.item_id]
-            rate = r2(ln.rate if ln.rate is not None else it["sell_price"])
-            lines.append({"it": it, "qty": r3(ln.qty), "rate": rate, "serial": ln.serial, "total": r2(ln.qty * rate)})
-        subtotal = r2(sum(x["total"] for x in lines))
-        discount = r2(body.discount)
-        if discount > subtotal:
-            raise HTTPException(422, "Discount is more than the bill amount")
-        total = r2(subtotal - discount)
-
-        # spread the discount over the lines so GST is worked out on what the customer really pays
-        given = 0.0
-        for i, x in enumerate(lines):
-            share = r2(discount - given) if i == len(lines) - 1 else r2(discount * x["total"] / subtotal) if subtotal else 0
-            given = r2(given + share)
-            net = r2(x["total"] - share)
-            rate_g = x["it"]["gst_rate"]
-            x["taxable"] = r2(net / (1 + rate_g / 100))
-            x["gst"] = r2(net - x["taxable"])
-        taxable = r2(sum(x["taxable"] for x in lines))
-        gst = r2(sum(x["gst"] for x in lines))
-
+        special = ({r["item_id"]: r["price"] for r in con.execute("SELECT item_id, price FROM customer_prices WHERE customer_id=?", (cust["id"],))}
+                   if cust else {})
+        lines, t = price_lines(items, body.lines, body.discount, special)
+        total = t["total"]
         paid = r2(body.paid)
         if cust is None and paid != total:
             raise HTTPException(422, "A walk-in sale must be paid in full. Choose a customer to put the rest on credit.")
@@ -779,17 +987,17 @@ def bill_create(body: BillIn):
                                  subtotal,discount,total,taxable,gst,paid,mode,note,created_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (cust["id"] if cust else None, cust["name"] if cust else "", cust["phone"] if cust else "",
-             cust["gstin"] if cust else "", cust["address"] if cust else "", d.isoformat(), subtotal, discount, total,
-             taxable, gst, paid, body.mode, body.note, now_iso()))
+             cust["gstin"] if cust else "", cust["address"] if cust else "", d.isoformat(), t["subtotal"], t["discount"], total,
+             t["taxable"], t["gst"], paid, body.mode, body.note, now_iso()))
         bid = cur.lastrowid
         for x in lines:
             it = x["it"]
             wu = add_months(d, it["warranty_months"]).isoformat() if it["warranty_months"] else None
             con.execute(
                 """INSERT INTO bill_lines(bill_id,item_id,name,spec,brand,unit,qty,rate,gst_rate,hsn,line_total,taxable,gst,
-                                          serial,warranty_until) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                          serial,warranty_until,cost) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (bid, it["id"], it["name"], it["spec"], it["brand"], it["unit"], x["qty"], x["rate"], it["gst_rate"],
-                 it["hsn"], x["total"], x["taxable"], x["gst"], x["serial"], wu))
+                 it["hsn"], x["total"], x["taxable"], x["gst"], x["serial"], wu, it["cost_price"]))
         for iid, q in need.items():
             con.execute("UPDATE items SET stock=? WHERE id=?", (r3(items[iid]["stock"] - q), iid))
             con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,created_at) VALUES (?,?,?,?,?)",
@@ -797,12 +1005,14 @@ def bill_create(body: BillIn):
         if cust and paid > 0:
             con.execute("INSERT INTO payments(customer_id,bill_id,amount,mode,note,paid_on,created_at) VALUES (?,?,?,?,?,?,?)",
                         (cust["id"], bid, paid, body.mode, "At billing", d.isoformat(), now_iso()))
-        return get_bill(con, bid)
+        if quote:
+            con.execute("UPDATE quotes SET status='CONVERTED', bill_id=? WHERE id=?", (bid, quote["id"]))
+        return get_bill(con, bid, role)
 
 
-@app.get("/api/bills", dependencies=OWN)
+@app.get("/api/bills", dependencies=USER)
 def bills_list(date_from: str = "", date_to: str = "", q: str = "", customer_id: int | None = None, limit: int = 200):
-    sql = "SELECT * FROM bills WHERE 1=1"
+    sql = "SELECT *, (SELECT COALESCE(SUM(total),0) FROM credit_notes n WHERE n.bill_id=bills.id) AS returned FROM bills WHERE 1=1"
     args: list = []
     for col, val, op in (("bill_date", date_from, ">="), ("bill_date", date_to, "<=")):
         if val:
@@ -830,10 +1040,10 @@ def bills_list(date_from: str = "", date_to: str = "", q: str = "", customer_id:
         return out
 
 
-@app.get("/api/bills/{bill_id}", dependencies=OWN)
-def bill_get(bill_id: int):
+@app.get("/api/bills/{bill_id}")
+def bill_get(bill_id: int, role: str = Depends(get_role)):
     with db() as con:
-        b = get_bill(con, bill_id)
+        b = get_bill(con, bill_id, role)
         b["shop"] = get_settings(con)
         return b
 
@@ -845,6 +1055,8 @@ def bill_cancel(bill_id: int, body: CancelIn):
         b = get_bill(con, bill_id)
         if b["status"] != "ACTIVE":
             raise HTTPException(409, "This bill is already cancelled")
+        if b["credit_notes"]:
+            raise HTTPException(409, "Items were already returned on this bill, so it cannot be cancelled. Return the remaining items instead.")
         for ln in b["lines"]:
             con.execute("UPDATE items SET stock=round(stock+?,3) WHERE id=?", (ln["qty"], ln["item_id"]))
             con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
@@ -854,8 +1066,104 @@ def bill_cancel(bill_id: int, body: CancelIn):
         return get_bill(con, bill_id)
 
 
+# ------------------------------------------------------- returns / credit notes
+class ReturnLineIn(BaseModel):
+    bill_line_id: int
+    qty: float = Field(gt=0, le=1_000_000)
+
+
+class ReturnIn(BaseModel):
+    lines: list[ReturnLineIn] = Field(min_length=1, max_length=60)
+    refund: float = Field(default=0, ge=0, le=MAX_MONEY)       # cash/UPI given back now
+    refund_all: bool = False                                   # give back the full value of the returned items
+    mode: Literal["CASH", "UPI", "CARD", "BANK", "CHEQUE"] = "CASH"
+    reason: str = Field(default="", max_length=120)
+    restock: bool = True                                       # goods are back on the shelf in good condition
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, v):
+        return clean_text(v)
+
+
+def get_credit_note(con, note_id: int) -> dict:
+    n = con.execute("SELECT * FROM credit_notes WHERE id=?", (note_id,)).fetchone()
+    if not n:
+        raise HTTPException(404, "Credit note not found")
+    d = dict(n)
+    d["number"] = credit_number(d["id"])
+    d["bill_number"] = bill_number(d["bill_id"])
+    d["lines"] = [dict(x) for x in con.execute("SELECT * FROM credit_note_lines WHERE note_id=? ORDER BY id", (note_id,))]
+    d["shop"] = get_settings(con)
+    return d
+
+
+@app.post("/api/bills/{bill_id}/returns", status_code=201, dependencies=OWN)
+def bill_return(bill_id: int, body: ReturnIn):
+    """Customer brings items back: a credit note lowers what they owe (or is refunded), and stock can go back on the shelf."""
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        b = get_bill(con, bill_id)
+        if b["status"] != "ACTIVE":
+            raise HTTPException(409, "This bill is cancelled")
+        by_line = {ln["id"]: ln for ln in b["lines"]}
+        want: dict[int, float] = defaultdict(float)
+        for rl in body.lines:
+            if rl.bill_line_id not in by_line:
+                raise HTTPException(422, "One of the items is not on this bill")
+            want[rl.bill_line_id] += rl.qty
+        parts, total, taxable, gst = [], 0.0, 0.0, 0.0
+        for lid, q in want.items():
+            ln, q = by_line[lid], r3(want[lid])
+            left = r3(ln["qty"] - ln["returned_qty"])
+            if q > left:
+                raise HTTPException(409, f"Only {left:g} {ln['unit']} of {ln['name']} can still be returned")
+            if ln["unit"] in WHOLE_UNITS and q != int(q):
+                raise HTTPException(422, f"{ln['name']} is sold in '{ln['unit']}' - use a whole number")
+            prior = con.execute("SELECT COALESCE(SUM(line_total),0) a, COALESCE(SUM(taxable),0) t, COALESCE(SUM(gst),0) g "
+                                "FROM credit_note_lines WHERE bill_line_id=?", (lid,)).fetchone()
+            net_line = r2(ln["taxable"] + ln["gst"])
+            if q == left:                                  # the last piece takes whatever is left, so the totals match exactly
+                amt, tx, gs = r2(net_line - prior["a"]), r2(ln["taxable"] - prior["t"]), r2(ln["gst"] - prior["g"])
+            else:
+                amt = r2(net_line * q / ln["qty"])
+                tx = r2(ln["taxable"] * amt / net_line) if net_line else 0
+                gs = r2(amt - tx)
+            parts.append((ln, q, amt, tx, gs))
+            total, taxable, gst = r2(total + amt), r2(taxable + tx), r2(gst + gs)
+        refund = total if body.refund_all else r2(body.refund)
+        if b["customer_id"] is None and refund != total:
+            raise HTTPException(422, "A walk-in return is refunded in full. The refund must equal " + f"{total:g}.")
+        if refund > total:
+            raise HTTPException(422, "The refund is more than the value of the returned items")
+        d = today()
+        cur = con.execute(
+            """INSERT INTO credit_notes(bill_id,customer_id,customer_name,customer_phone,customer_gstin,note_date,total,taxable,gst,
+                                        refund,mode,reason,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (bill_id, b["customer_id"], b["customer_name"], b["customer_phone"], b["customer_gstin"], d.isoformat(), total,
+             taxable, gst, refund, body.mode, body.reason, now_iso()))
+        nid = cur.lastrowid
+        for ln, q, amt, tx, gs in parts:
+            con.execute(
+                """INSERT INTO credit_note_lines(note_id,bill_line_id,item_id,name,spec,brand,unit,qty,gst_rate,hsn,line_total,
+                                                 taxable,gst,cost,restock) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (nid, ln["id"], ln["item_id"], ln["name"], ln["spec"], ln["brand"], ln["unit"], q, ln["gst_rate"], ln["hsn"],
+                 amt, tx, gs, ln["cost"], 1 if body.restock else 0))
+            if body.restock:
+                con.execute("UPDATE items SET stock=round(stock+?,3) WHERE id=?", (q, ln["item_id"]))
+                con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
+                            (ln["item_id"], q, "RETURN", credit_number(nid), "Customer return", now_iso()))
+        return get_credit_note(con, nid)
+
+
+@app.get("/api/credit-notes/{note_id}", dependencies=USER)
+def credit_note_get(note_id: int):
+    with db() as con:
+        return get_credit_note(con, note_id)
+
+
 # --------------------------------------------------------------- warranty
-@app.get("/api/warranty", dependencies=OWN)
+@app.get("/api/warranty", dependencies=USER)
 def warranty_search(q: str = ""):
     q = clean_text(q)
     if len(q) < 3:
@@ -867,6 +1175,7 @@ def warranty_search(q: str = ""):
             """SELECT l.*, b.bill_date, b.customer_name, b.customer_phone, b.id AS bid FROM bill_lines l
                JOIN bills b ON b.id=l.bill_id
                WHERE b.status='ACTIVE' AND l.warranty_until IS NOT NULL
+                 AND l.qty - COALESCE((SELECT SUM(r.qty) FROM credit_note_lines r WHERE r.bill_line_id=l.id),0) > 0.0005
                  AND (lower(l.serial) LIKE ? OR b.customer_phone LIKE ? OR lower(b.customer_name) LIKE ?
                       OR lower(l.name||' '||l.spec) LIKE ?)
                ORDER BY b.id DESC LIMIT 60""", (like, like, like, like)).fetchall()
@@ -890,23 +1199,30 @@ def summary():
 
         s_today = one("SELECT COUNT(*) n, COALESCE(SUM(total),0) t FROM bills WHERE status='ACTIVE' AND bill_date=?", t.isoformat())
         s_month = one("SELECT COUNT(*) n, COALESCE(SUM(total),0) t, COALESCE(SUM(gst),0) g FROM bills WHERE status='ACTIVE' AND bill_date>=?", month_start)
+        r_today = one("SELECT COALESCE(SUM(total),0) v, COALESCE(SUM(gst),0) g FROM credit_notes WHERE note_date=?", t.isoformat())
+        r_month = one("SELECT COALESCE(SUM(total),0) v, COALESCE(SUM(gst),0) g FROM credit_notes WHERE note_date>=?", month_start)
 
-        def collected(frm):
+        def collected(frm):         # money in (customer payments + walk-in sales) minus refunds paid out
             a = one("SELECT COALESCE(SUM(amount),0) v FROM payments WHERE paid_on>=?", frm)["v"]
             w = one("SELECT COALESCE(SUM(paid),0) v FROM bills WHERE status='ACTIVE' AND customer_id IS NULL AND bill_date>=?", frm)["v"]
-            return r2(a + w)
+            f = one("SELECT COALESCE(SUM(refund),0) v FROM credit_notes WHERE note_date>=?", frm)["v"]
+            return r2(a + w - f)
 
         dues = [customer_view(r) for r in con.execute(f"SELECT c.*, {balance_sql()} AS balance FROM customers c")]
         dues = sorted((d for d in dues if d["balance"] > 0.004), key=lambda d: -d["balance"])
+        owed_sup = [dict(r) for r in con.execute(f"SELECT s.id, s.name, s.phone, {supplier_balance_sql()} AS balance FROM suppliers s")]
+        owed_sup = sorted((x for x in owed_sup if x["balance"] > 0.004), key=lambda x: -x["balance"])
         low = [item_view(r) for r in con.execute(
             "SELECT * FROM items WHERE active=1 AND low_stock>0 AND stock<=low_stock ORDER BY (stock/low_stock) LIMIT 50")]
         sv = one("SELECT COALESCE(SUM(stock*cost_price),0) v, COUNT(*) n FROM items WHERE active=1")
         return {
             "today": t.isoformat(),
-            "sales_today": r2(s_today["t"]), "bills_today": s_today["n"], "collected_today": collected(t.isoformat()),
-            "sales_month": r2(s_month["t"]), "bills_month": s_month["n"], "gst_month": r2(s_month["g"]),
-            "collected_month": collected(month_start),
+            "sales_today": r2(s_today["t"] - r_today["v"]), "bills_today": s_today["n"], "returns_today": r2(r_today["v"]),
+            "collected_today": collected(t.isoformat()),
+            "sales_month": r2(s_month["t"] - r_month["v"]), "bills_month": s_month["n"], "returns_month": r2(r_month["v"]),
+            "gst_month": r2(s_month["g"] - r_month["g"]), "collected_month": collected(month_start),
             "outstanding": r2(sum(d["balance"] for d in dues)), "owing_count": len(dues), "dues": dues[:10],
+            "payable": r2(sum(x["balance"] for x in owed_sup)), "payable_count": len(owed_sup), "payable_top": owed_sup[:5],
             "low_count": len(low), "low": low[:10],
             "stock_value": r2(sv["v"]), "item_count": sv["n"],
         }
@@ -932,6 +1248,7 @@ ITEM_COLS = {
     "warranty_months": ["warranty", "warrantymonths", "warrantyinmonths"],
     "low_stock": ["lowstock", "lowstockalert", "minstock", "minimumstock", "reorderlevel", "alertat"],
     "stock": ["stock", "stocknow", "openingstock", "qty", "quantity", "currentstock", "onhand"],
+    "barcode": ["barcode", "ean", "upc", "itemcode", "code", "sku"],
 }
 CUSTOMER_COLS = {
     "name": ["name", "customer", "customername", "party", "partyname"],
@@ -1112,7 +1429,8 @@ def _item_from_rec(rec: dict) -> ItemIn:
         cost_price=_parse_num(rec["cost_price"], "Buying price") if "cost_price" in rec else 0,
         gst_rate=_parse_num(rec["gst_rate"], "GST") if "gst_rate" in rec else 18, hsn=hsn,
         warranty_months=int(_parse_num(rec["warranty_months"], "Warranty")) if "warranty_months" in rec else 0,
-        low_stock=_parse_num(rec["low_stock"], "Low stock") if "low_stock" in rec else 0, opening_stock=stock)
+        low_stock=_parse_num(rec["low_stock"], "Low stock") if "low_stock" in rec else 0, opening_stock=stock,
+        barcode=rec.get("barcode", "").strip())
 
 
 def _kind_from_text(t: str) -> str:
@@ -1188,14 +1506,18 @@ def apply_import(con, kind: str, plan: list[dict]) -> None:
             d, rec = e["data"], e["rec"]
             if kind == "items":      # only the columns present in the file; stock is never changed here
                 cols = {"category": d.category, "unit": d.unit, "sell_price": r2(d.sell_price), "cost_price": r2(d.cost_price),
-                        "gst_rate": d.gst_rate, "hsn": d.hsn, "warranty_months": d.warranty_months, "low_stock": r3(d.low_stock)}
+                        "gst_rate": d.gst_rate, "hsn": d.hsn, "warranty_months": d.warranty_months, "low_stock": r3(d.low_stock),
+                        "barcode": d.barcode}
                 table = "items"
             else:                    # the old balance is never overwritten by an upload
                 cols = {"name": d.name, "kind": d.kind, "address": d.address, "gstin": d.gstin, "notes": d.notes}
                 table = "customers"
             cols = {k: v for k, v in cols.items() if k in rec or (k == "kind" and "kind" in rec)}
             if cols:
-                con.execute(f"UPDATE {table} SET " + ",".join(f"{k}=?" for k in cols) + " WHERE id=?", (*cols.values(), e["id"]))
+                try:
+                    con.execute(f"UPDATE {table} SET " + ",".join(f"{k}=?" for k in cols) + " WHERE id=?", (*cols.values(), e["id"]))
+                except sqlite3.IntegrityError:
+                    e["action"], e["message"] = "error", "This barcode is already used by another item"
 
 
 @app.post("/api/import/{kind}", dependencies=OWN)
@@ -1230,9 +1552,9 @@ async def import_upload(kind: str, request: Request, filename: str = "", commit:
 def import_template(kind: str):
     if kind == "items":
         rows = [["Name", "Spec", "Brand", "Category", "Unit", "Selling price (with GST)", "Buying price", "GST %", "HSN",
-                 "Warranty (months)", "Low stock alert", "Stock now"],
-                ["FR PVC House Wire", "1.5 sq mm", "Polycab", "Wires & Cables", "m", 26, 22, 18, 8544, 0, 200, 1500],
-                ["MCB Single Pole", "16A C-curve", "Legrand", "Switchgear", "pcs", 175, 140, 18, 8536, 12, 10, 40]]
+                 "Warranty (months)", "Low stock alert", "Stock now", "Barcode"],
+                ["FR PVC House Wire", "1.5 sq mm", "Polycab", "Wires & Cables", "m", 26, 22, 18, 8544, 0, 200, 1500, ""],
+                ["MCB Single Pole", "16A C-curve", "Legrand", "Switchgear", "pcs", 175, 140, 18, 8536, 12, 10, 40, "8901234567890"]]
     elif kind == "customers":
         rows = [["Name", "Mobile", "Type", "Address", "GSTIN", "Notes", "Old balance"],
                 ["Ravi Kumar", "9876543210", "Electrician", "Main Road", "", "Pays on the 1st", 12500],
@@ -1243,6 +1565,789 @@ def import_template(kind: str):
     csv.writer(buf).writerows(rows)
     return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="sample-{kind}.csv"'})
+
+
+# ------------------------------------------------------ suppliers and purchases
+def purchase_number(pid: int) -> str:
+    return f"PUR-{pid:05d}"
+
+
+def quote_number(qid: int) -> str:
+    return f"QT-{qid:05d}"
+
+
+class SupplierIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    phone: str = Field(default="", max_length=20)
+    gstin: str = Field(default="", max_length=15)
+    address: str = Field(default="", max_length=200)
+    notes: str = Field(default="", max_length=200)
+    opening_balance: float = Field(default=0, ge=0, le=MAX_MONEY)       # what you already owed them before this app
+
+    @field_validator("name", "address", "notes")
+    @classmethod
+    def _clean(cls, v):
+        return clean_text(v)
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v):
+        v = clean_text(v)
+        return normalize_phone(v) if v else ""
+
+    @field_validator("gstin")
+    @classmethod
+    def _gstin(cls, v):
+        return clean_gstin(v)
+
+
+class PurchaseLineIn(BaseModel):
+    item_id: int
+    qty: float = Field(gt=0, le=1_000_000)
+    rate: float = Field(ge=0, le=MAX_MONEY)             # what you pay per unit, GST included
+
+
+class PurchaseIn(BaseModel):
+    supplier_id: int
+    invoice_no: str = Field(default="", max_length=40)
+    purchase_date: str = ""
+    lines: list[PurchaseLineIn] = Field(min_length=1, max_length=80)
+    discount: float = Field(default=0, ge=0, le=MAX_MONEY)
+    paid: float = Field(default=0, ge=0, le=MAX_MONEY)
+    mode: Literal["CASH", "UPI", "CARD", "BANK", "CHEQUE"] = "CASH"
+    note: str = Field(default="", max_length=200)
+
+    @field_validator("invoice_no", "note")
+    @classmethod
+    def _clean(cls, v):
+        return clean_text(v)
+
+
+class SupplierPayIn(BaseModel):
+    amount: float = Field(gt=0, le=MAX_MONEY)
+    mode: Literal["CASH", "UPI", "CARD", "BANK", "CHEQUE"] = "CASH"
+    note: str = Field(default="", max_length=120)
+
+
+def supplier_row(con, sid: int):
+    r = con.execute(f"SELECT s.*, {supplier_balance_sql()} AS balance FROM suppliers s WHERE id=?", (sid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "Supplier not found")
+    d = dict(r)
+    d["balance"] = r2(d["balance"])
+    return d
+
+
+@app.get("/api/suppliers", dependencies=OWN)
+def suppliers_list(q: str = "", owing: bool = False):
+    sql = f"SELECT s.*, {supplier_balance_sql()} AS balance FROM suppliers s WHERE 1=1"
+    args: list = []
+    for word in clean_text(q).lower().split()[:4]:
+        sql += " AND lower(s.name||' '||s.phone) LIKE ?"
+        args.append(f"%{word}%")
+    sql += " ORDER BY s.name LIMIT 1000"
+    with db() as con:
+        rows = [dict(r, balance=r2(r["balance"])) for r in con.execute(sql, args)]
+    if owing:
+        rows = sorted((r for r in rows if r["balance"] > 0.004), key=lambda r: -r["balance"])
+    return rows
+
+
+@app.post("/api/suppliers", status_code=201, dependencies=OWN)
+def supplier_create(body: SupplierIn):
+    with db() as con:
+        cur = con.execute("INSERT INTO suppliers(name,phone,gstin,address,notes,opening_balance,created_at) VALUES (?,?,?,?,?,?,?)",
+                          (body.name, body.phone, body.gstin, body.address, body.notes, r2(body.opening_balance), now_iso()))
+        return supplier_row(con, cur.lastrowid)
+
+
+@app.get("/api/suppliers/{sid}", dependencies=OWN)
+def supplier_get(sid: int):
+    with db() as con:
+        sup = supplier_row(con, sid)
+        entries = []
+        for p in con.execute("SELECT * FROM purchases WHERE supplier_id=?", (sid,)):
+            cancelled = p["status"] != "ACTIVE"
+            entries.append({"type": "PURCHASE", "id": p["id"], "date": p["purchase_date"], "at": p["created_at"],
+                            "label": purchase_number(p["id"]) + (f" ({p['invoice_no']})" if p["invoice_no"] else "") + (" (cancelled)" if cancelled else ""),
+                            "amount": 0 if cancelled else p["total"], "cancelled": cancelled})
+        for p in con.execute("SELECT * FROM supplier_payments WHERE supplier_id=?", (sid,)):
+            entries.append({"type": "PAYMENT", "id": p["id"], "date": p["paid_on"], "at": p["created_at"],
+                            "label": f"Paid ({p['mode'].title()})" + (f" - {p['note']}" if p["note"] else ""),
+                            "amount": -p["amount"], "cancelled": False})
+        if sup["opening_balance"]:
+            entries.append({"type": "OPENING", "id": 0, "date": sup["created_at"][:10], "at": sup["created_at"],
+                            "label": "Old balance (before this app)", "amount": sup["opening_balance"], "cancelled": False})
+        entries.sort(key=lambda e: (e["at"], e["id"]), reverse=True)
+        return {"supplier": sup, "ledger": entries[:200]}
+
+
+@app.patch("/api/suppliers/{sid}", dependencies=OWN)
+def supplier_update(sid: int, body: SupplierIn):
+    with db() as con:
+        supplier_row(con, sid)
+        con.execute("UPDATE suppliers SET name=?,phone=?,gstin=?,address=?,notes=?,opening_balance=? WHERE id=?",
+                    (body.name, body.phone, body.gstin, body.address, body.notes, r2(body.opening_balance), sid))
+        return supplier_row(con, sid)
+
+
+@app.delete("/api/suppliers/{sid}", dependencies=OWN)
+def supplier_delete(sid: int):
+    with db() as con:
+        sup = supplier_row(con, sid)
+        if sup["opening_balance"] or any(con.execute(f"SELECT 1 FROM {t} WHERE supplier_id=? LIMIT 1", (sid,)).fetchone()
+                                         for t in ("purchases", "supplier_payments")):
+            raise HTTPException(409, "This supplier has purchases, payments or an old balance, so the record must be kept")
+        con.execute("DELETE FROM suppliers WHERE id=?", (sid,))
+        return {"ok": True}
+
+
+@app.post("/api/suppliers/{sid}/payments", status_code=201, dependencies=OWN)
+def supplier_payment(sid: int, body: SupplierPayIn):
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        sup = supplier_row(con, sid)
+        owed = sup["balance"]
+        if owed <= 0:
+            raise HTTPException(409, "You do not owe this supplier anything")
+        if r2(body.amount) > owed:
+            raise HTTPException(409, f"You only owe this supplier {owed:g}. Check the amount.")
+        con.execute("INSERT INTO supplier_payments(supplier_id,purchase_id,amount,mode,note,paid_on,created_at) VALUES (?,?,?,?,?,?,?)",
+                    (sid, None, r2(body.amount), body.mode, clean_text(body.note), today().isoformat(), now_iso()))
+        return {"ok": True, "balance": r2(owed - body.amount)}
+
+
+def get_purchase(con, pid: int) -> dict:
+    p = con.execute("SELECT p.*, s.name AS supplier_name, s.phone AS supplier_phone, s.gstin AS supplier_gstin "
+                    "FROM purchases p JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=?", (pid,)).fetchone()
+    if not p:
+        raise HTTPException(404, "Purchase not found")
+    d = dict(p)
+    d["number"] = purchase_number(d["id"])
+    d["balance"] = r2(d["total"] - d["paid"]) if d["status"] == "ACTIVE" else 0
+    d["lines"] = [dict(x) for x in con.execute("SELECT * FROM purchase_lines WHERE purchase_id=? ORDER BY id", (pid,))]
+    return d
+
+
+@app.post("/api/purchases", status_code=201, dependencies=OWN)
+def purchase_create(body: PurchaseIn):
+    """Goods bought from a supplier: stock goes up, the buying price is averaged, and what is unpaid is owed to them."""
+    d = today()
+    if body.purchase_date:
+        try:
+            d = date.fromisoformat(body.purchase_date)
+        except ValueError:
+            raise HTTPException(422, "Date must look like 2026-12-31")
+        if d > today():
+            raise HTTPException(422, "The purchase date cannot be in the future")
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        sup = supplier_row(con, body.supplier_id)
+        items, need = load_items(con, body.lines)
+        lines, t = price_lines(items, body.lines, body.discount)
+        total, paid = t["total"], r2(body.paid)
+        if paid > total:
+            raise HTTPException(422, "Paid amount is more than the purchase total")
+        cur = con.execute(
+            """INSERT INTO purchases(supplier_id,invoice_no,purchase_date,subtotal,discount,total,taxable,gst,paid,mode,note,created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (sup["id"], body.invoice_no, d.isoformat(), t["subtotal"], t["discount"], total, t["taxable"], t["gst"], paid,
+             body.mode, body.note, now_iso()))
+        pid = cur.lastrowid
+        for x in lines:
+            it = x["it"]
+            con.execute(
+                """INSERT INTO purchase_lines(purchase_id,item_id,name,spec,brand,unit,qty,rate,gst_rate,hsn,line_total,taxable,gst)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (pid, it["id"], it["name"], it["spec"], it["brand"], it["unit"], x["qty"], x["rate"], it["gst_rate"], it["hsn"],
+                 x["total"], x["taxable"], x["gst"]))
+            cur_it = con.execute("SELECT stock, cost_price FROM items WHERE id=?", (it["id"],)).fetchone()
+            unit_cost = r2((x["taxable"] + x["gst"]) / x["qty"])            # what one unit really cost after the discount
+            old = max(cur_it["stock"], 0)
+            new_cost = r2((old * cur_it["cost_price"] + x["qty"] * unit_cost) / (old + x["qty"])) if old + x["qty"] else unit_cost
+            con.execute("UPDATE items SET stock=round(stock+?,3), cost_price=? WHERE id=?", (x["qty"], new_cost, it["id"]))
+            con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
+                        (it["id"], x["qty"], "PURCHASE", purchase_number(pid), sup["name"], now_iso()))
+        if paid > 0:
+            con.execute("INSERT INTO supplier_payments(supplier_id,purchase_id,amount,mode,note,paid_on,created_at) VALUES (?,?,?,?,?,?,?)",
+                        (sup["id"], pid, paid, body.mode, "With the purchase", d.isoformat(), now_iso()))
+        return get_purchase(con, pid)
+
+
+@app.get("/api/purchases", dependencies=OWN)
+def purchases_list(date_from: str = "", date_to: str = "", q: str = "", supplier_id: int | None = None, limit: int = 200):
+    sql = "SELECT p.*, s.name AS supplier_name FROM purchases p JOIN suppliers s ON s.id=p.supplier_id WHERE 1=1"
+    args: list = []
+    for val, op in ((date_from, ">="), (date_to, "<=")):
+        if val:
+            try:
+                date.fromisoformat(val)
+            except ValueError:
+                raise HTTPException(422, "Dates must look like 2026-12-31")
+            sql += f" AND p.purchase_date {op} ?"
+            args.append(val)
+    if supplier_id is not None:
+        sql += " AND p.supplier_id=?"
+        args.append(supplier_id)
+    for word in clean_text(q).lower().split()[:4]:
+        sql += " AND lower(s.name||' '||p.invoice_no||' pur-'||substr('00000'||p.id,-5)) LIKE ?"
+        args.append(f"%{word}%")
+    sql += " ORDER BY p.id DESC LIMIT ?"
+    args.append(max(1, min(limit, 500)))
+    with db() as con:
+        out = []
+        for r in con.execute(sql, args):
+            d = dict(r)
+            d["number"] = purchase_number(d["id"])
+            d["balance"] = r2(d["total"] - d["paid"]) if d["status"] == "ACTIVE" else 0
+            out.append(d)
+        return out
+
+
+@app.get("/api/purchases/{pid}", dependencies=OWN)
+def purchase_get(pid: int):
+    with db() as con:
+        return get_purchase(con, pid)
+
+
+@app.post("/api/purchases/{pid}/cancel", dependencies=OWN)
+def purchase_cancel(pid: int, body: CancelIn):
+    """Entered by mistake: take the stock back out. Money already paid stays with the supplier as an advance."""
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        p = get_purchase(con, pid)
+        if p["status"] != "ACTIVE":
+            raise HTTPException(409, "This purchase is already cancelled")
+        need: dict[int, float] = defaultdict(float)
+        for ln in p["lines"]:
+            need[ln["item_id"]] += ln["qty"]
+        for iid, q in need.items():
+            it = con.execute("SELECT name, spec, unit, stock FROM items WHERE id=?", (iid,)).fetchone()
+            if r3(q) > r3(it["stock"]):
+                label = " ".join(x for x in (it["name"], it["spec"]) if x)
+                raise HTTPException(409, f"Only {it['stock']:g} {it['unit']} of {label} is left, so this purchase cannot be cancelled. Some of it was already sold.")
+        for iid, q in need.items():
+            con.execute("UPDATE items SET stock=round(stock-?,3) WHERE id=?", (q, iid))
+            con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
+                        (iid, -r3(q), "PURCHASE_CANCEL", p["number"], "Purchase cancelled", now_iso()))
+        con.execute("UPDATE purchases SET status='CANCELLED', cancelled_at=? WHERE id=?", (now_iso(), pid))
+        return get_purchase(con, pid)
+
+
+# ---------------------------------------------------------------- quotations
+class QuoteIn(BaseModel):
+    customer_id: int | None = None
+    customer_name: str = Field(default="", max_length=80)
+    customer_phone: str = Field(default="", max_length=20)
+    lines: list[LineIn] = Field(min_length=1, max_length=60)
+    discount: float = Field(default=0, ge=0, le=MAX_MONEY)
+    valid_days: int = Field(default=15, ge=1, le=90)
+    note: str = Field(default="", max_length=200)
+
+    @field_validator("customer_name", "note")
+    @classmethod
+    def _clean(cls, v):
+        return clean_text(v)
+
+    @field_validator("customer_phone")
+    @classmethod
+    def _phone(cls, v):
+        v = clean_text(v)
+        return normalize_phone(v) if v else ""
+
+
+def get_quote(con, qid: int) -> dict:
+    q = con.execute("SELECT * FROM quotes WHERE id=?", (qid,)).fetchone()
+    if not q:
+        raise HTTPException(404, "Quotation not found")
+    d = dict(q)
+    d["number"] = quote_number(d["id"])
+    d["expired"] = d["status"] == "OPEN" and d["valid_until"] < today().isoformat()
+    d["bill_number"] = bill_number(d["bill_id"]) if d["bill_id"] else ""
+    d["lines"] = [dict(x) for x in con.execute("SELECT * FROM quote_lines WHERE quote_id=? ORDER BY id", (qid,))]
+    return d
+
+
+@app.post("/api/quotes", status_code=201, dependencies=USER)
+def quote_create(body: QuoteIn):
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        cust = None
+        if body.customer_id is not None:
+            cust = con.execute("SELECT * FROM customers WHERE id=?", (body.customer_id,)).fetchone()
+            if not cust:
+                raise HTTPException(404, "Customer not found")
+        items, _ = load_items(con, body.lines)
+        special = ({r["item_id"]: r["price"] for r in con.execute("SELECT item_id, price FROM customer_prices WHERE customer_id=?", (cust["id"],))}
+                   if cust else {})
+        lines, t = price_lines(items, body.lines, body.discount, special)
+        d = today()
+        cur = con.execute(
+            """INSERT INTO quotes(customer_id,customer_name,customer_phone,quote_date,valid_until,subtotal,discount,total,taxable,gst,note,created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (cust["id"] if cust else None, cust["name"] if cust else body.customer_name, cust["phone"] if cust else body.customer_phone,
+             d.isoformat(), (d + timedelta(days=body.valid_days)).isoformat(), t["subtotal"], t["discount"], t["total"],
+             t["taxable"], t["gst"], body.note, now_iso()))
+        qid = cur.lastrowid
+        for x in lines:
+            it = x["it"]
+            con.execute(
+                """INSERT INTO quote_lines(quote_id,item_id,name,spec,brand,unit,qty,rate,gst_rate,hsn,line_total,taxable,gst)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (qid, it["id"], it["name"], it["spec"], it["brand"], it["unit"], x["qty"], x["rate"], it["gst_rate"], it["hsn"],
+                 x["total"], x["taxable"], x["gst"]))
+        out = get_quote(con, qid)
+        out["shop"] = get_settings(con)
+        return out
+
+
+@app.get("/api/quotes", dependencies=USER)
+def quotes_list(q: str = "", status: str = "", limit: int = 200):
+    sql = "SELECT * FROM quotes WHERE 1=1"
+    args: list = []
+    if status:
+        if status not in ("OPEN", "CONVERTED", "CANCELLED"):
+            raise HTTPException(422, "Unknown status")
+        sql += " AND status=?"
+        args.append(status)
+    for word in clean_text(q).lower().split()[:4]:
+        sql += " AND lower(customer_name||' '||customer_phone||' qt-'||substr('00000'||id,-5)) LIKE ?"
+        args.append(f"%{word}%")
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(max(1, min(limit, 500)))
+    with db() as con:
+        out = []
+        for r in con.execute(sql, args):
+            d = dict(r)
+            d["number"] = quote_number(d["id"])
+            d["expired"] = d["status"] == "OPEN" and d["valid_until"] < today().isoformat()
+            out.append(d)
+        return out
+
+
+@app.get("/api/quotes/{qid}", dependencies=USER)
+def quote_get(qid: int):
+    with db() as con:
+        out = get_quote(con, qid)
+        out["shop"] = get_settings(con)
+        return out
+
+
+@app.post("/api/quotes/{qid}/cancel", dependencies=OWN)
+def quote_cancel(qid: int):
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        q = get_quote(con, qid)
+        if q["status"] != "OPEN":
+            raise HTTPException(409, "Only an open quotation can be cancelled")
+        con.execute("UPDATE quotes SET status='CANCELLED' WHERE id=?", (qid,))
+        return get_quote(con, qid)
+
+
+# ------------------------------------------------------------------ reports
+def date_range(date_from: str, date_to: str) -> tuple[str, str]:
+    """Defaults to this month so far."""
+    t = today()
+    try:
+        a = date.fromisoformat(date_from) if date_from else t.replace(day=1)
+        b = date.fromisoformat(date_to) if date_to else t
+    except ValueError:
+        raise HTTPException(422, "Dates must look like 2026-12-31")
+    if a > b:
+        raise HTTPException(422, "The start date is after the end date")
+    if (b - a).days > 800:
+        raise HTTPException(422, "Choose a period of at most about two years")
+    return a.isoformat(), b.isoformat()
+
+
+@app.get("/api/reports/profit", dependencies=OWN)
+def report_profit(date_from: str = "", date_to: str = ""):
+    """Sold value minus what the goods cost. Selling and buying prices both include GST, so this is the simple margin;
+    the 'excluding GST' figure is for shops that claim GST credit on their purchases."""
+    a, b = date_range(date_from, date_to)
+    with db() as con:
+        sold = con.execute(
+            """SELECT bl.item_id, bl.name, bl.spec, bl.qty, bl.cost, bl.taxable, bl.gst, bl.gst_rate, COALESCE(i.category,'') AS category
+               FROM bill_lines bl JOIN bills bi ON bi.id=bl.bill_id LEFT JOIN items i ON i.id=bl.item_id
+               WHERE bi.status='ACTIVE' AND bi.bill_date BETWEEN ? AND ?""", (a, b)).fetchall()
+        back = con.execute(
+            """SELECT l.item_id, l.name, l.spec, l.qty, l.cost, l.taxable, l.gst, l.gst_rate, l.restock, COALESCE(i.category,'') AS category
+               FROM credit_note_lines l JOIN credit_notes n ON n.id=l.note_id LEFT JOIN items i ON i.id=l.item_id
+               WHERE n.note_date BETWEEN ? AND ?""", (a, b)).fetchall()
+        n_bills = con.execute("SELECT COUNT(*) c FROM bills WHERE status='ACTIVE' AND bill_date BETWEEN ? AND ?", (a, b)).fetchone()["c"]
+    rev = cost = rev_ex = cost_ex = 0.0
+    no_cost = 0
+    cats: dict[str, dict] = {}
+    items: dict[int, dict] = {}
+
+    def add(r, sign: int, restock: bool):
+        nonlocal rev, cost, rev_ex, cost_ex
+        value = r["taxable"] + r["gst"]
+        line_cost = r["cost"] * r["qty"]
+        line_cost_ex = line_cost / (1 + r["gst_rate"] / 100)
+        if sign > 0 or restock:             # a sale costs money; a restocked return gives that cost back; a damaged return does not
+            c, cx = sign * line_cost, sign * line_cost_ex
+        else:
+            c = cx = 0.0
+        rev += sign * value
+        rev_ex += sign * r["taxable"]
+        cost += c
+        cost_ex += cx
+        for bucket, key in ((cats, r["category"] or "Other"), (items, r["item_id"])):
+            e = bucket.setdefault(key, {"name": key if bucket is cats else " ".join(x for x in (r["name"], r["spec"]) if x),
+                                        "qty": 0.0, "revenue": 0.0, "cost": 0.0})
+            e["qty"] += sign * r["qty"]
+            e["revenue"] += sign * value
+            e["cost"] += c
+
+    for r in sold:
+        if r["cost"] <= 0:
+            no_cost += 1
+        add(r, +1, True)
+    for r in back:
+        add(r, -1, bool(r["restock"]))
+    fin = lambda e: {**e, "qty": r3(e["qty"]), "revenue": r2(e["revenue"]), "cost": r2(e["cost"]), "profit": r2(e["revenue"] - e["cost"])}   # noqa: E731
+    profit = r2(rev - cost)
+    return {
+        "from": a, "to": b, "bills": n_bills, "revenue": r2(rev), "cost": r2(cost), "profit": profit,
+        "margin_pct": round(profit / rev * 100, 1) if rev > 0 else 0,
+        "revenue_ex_gst": r2(rev_ex), "profit_ex_gst": r2(rev_ex - cost_ex),
+        "returns": r2(sum(r["taxable"] + r["gst"] for r in back)),
+        "no_cost_lines": no_cost,
+        "by_category": sorted((fin(e) for e in cats.values()), key=lambda e: -e["profit"]),
+        "top_items": sorted((fin(e) for e in items.values()), key=lambda e: -e["profit"])[:10],
+    }
+
+
+def gst_report(con, a: str, b: str) -> dict:
+    split = lambda g: (r2(g / 2), r2(g - r2(g / 2)))                              # noqa: E731  (CGST, SGST - same-state sale assumed)
+
+    def by_rate(rows):
+        agg: dict[float, dict] = {}
+        for r in rows:
+            e = agg.setdefault(r["gst_rate"], {"rate": r["gst_rate"], "taxable": 0.0, "gst": 0.0})
+            e["taxable"] += r["taxable"]
+            e["gst"] += r["gst"]
+        out = []
+        for k in sorted(agg):
+            e = agg[k]
+            c, s = split(e["gst"])
+            out.append({"rate": k, "taxable": r2(e["taxable"]), "cgst": c, "sgst": s, "gst": r2(e["gst"]),
+                        "value": r2(e["taxable"] + e["gst"])})
+        return out
+
+    sales = con.execute("SELECT bl.* FROM bill_lines bl JOIN bills bi ON bi.id=bl.bill_id "
+                        "WHERE bi.status='ACTIVE' AND bi.bill_date BETWEEN ? AND ?", (a, b)).fetchall()
+    rets = con.execute("SELECT l.* FROM credit_note_lines l JOIN credit_notes n ON n.id=l.note_id "
+                       "WHERE n.note_date BETWEEN ? AND ?", (a, b)).fetchall()
+    purch = con.execute("SELECT pl.* FROM purchase_lines pl JOIN purchases p ON p.id=pl.purchase_id "
+                        "WHERE p.status='ACTIVE' AND p.purchase_date BETWEEN ? AND ?", (a, b)).fetchall()
+    hsn: dict[tuple, dict] = {}
+    for rows, sign in ((sales, 1), (rets, -1)):
+        for r in rows:
+            e = hsn.setdefault((r["hsn"] or "-", r["unit"], r["gst_rate"]),
+                               {"hsn": r["hsn"] or "-", "unit": r["unit"], "rate": r["gst_rate"], "qty": 0.0, "taxable": 0.0, "gst": 0.0})
+            e["qty"] += sign * r["qty"]
+            e["taxable"] += sign * r["taxable"]
+            e["gst"] += sign * r["gst"]
+    hsn_rows = [{**e, "qty": r3(e["qty"]), "taxable": r2(e["taxable"]), "gst": r2(e["gst"]), "value": r2(e["taxable"] + e["gst"])}
+                for e in sorted(hsn.values(), key=lambda e: (e["hsn"], e["rate"]))]
+    b2b = [dict(r, number=bill_number(r["id"])) for r in con.execute(
+        "SELECT id, bill_date, customer_name, customer_gstin, taxable, gst, total FROM bills "
+        "WHERE status='ACTIVE' AND customer_gstin!='' AND bill_date BETWEEN ? AND ? ORDER BY id", (a, b))]
+    b2b_cn = [dict(r, number=credit_number(r["id"]), bill_number=bill_number(r["bill_id"])) for r in con.execute(
+        "SELECT id, bill_id, note_date, customer_name, customer_gstin, taxable, gst, total FROM credit_notes "
+        "WHERE customer_gstin!='' AND note_date BETWEEN ? AND ? ORDER BY id", (a, b))]
+    s_rate, r_rate, p_rate = by_rate(sales), by_rate(rets), by_rate(purch)
+    out_tax = r2(sum(x["gst"] for x in s_rate) - sum(x["gst"] for x in r_rate))
+    in_tax = r2(sum(x["gst"] for x in p_rate))
+    return {
+        "from": a, "to": b, "sales_by_rate": s_rate, "returns_by_rate": r_rate, "purchases_by_rate": p_rate, "hsn": hsn_rows,
+        "b2b": b2b, "b2b_credit_notes": b2b_cn,
+        "sales_taxable": r2(sum(x["taxable"] for x in s_rate) - sum(x["taxable"] for x in r_rate)),
+        "output_tax": out_tax, "input_tax": in_tax, "net_tax": r2(out_tax - in_tax),
+    }
+
+
+@app.get("/api/reports/gst", dependencies=OWN)
+def report_gst(date_from: str = "", date_to: str = ""):
+    a, b = date_range(date_from, date_to)
+    with db() as con:
+        return gst_report(con, a, b)
+
+
+@app.get("/api/reports/gst.xlsx", dependencies=OWN)
+def report_gst_xlsx(date_from: str = "", date_to: str = ""):
+    a, b = date_range(date_from, date_to)
+    with db() as con:
+        g = gst_report(con, a, b)
+        shop = get_settings(con)
+    rate_hdr = ["GST rate %", "Taxable value", "CGST", "SGST", "Total GST", "Invoice value"]
+    rate_rows = lambda rows: [[x["rate"], x["taxable"], x["cgst"], x["sgst"], x["gst"], x["value"]] for x in rows]    # noqa: E731
+    sheets = [
+        ("Summary", [[shop["name"]], [f"GST summary {a} to {b}"], [f"GSTIN: {shop['gstin'] or '-'}"], [],
+                     ["Taxable sales (after returns)", g["sales_taxable"]], ["GST collected on sales (after returns)", g["output_tax"]],
+                     ["GST paid on purchases (input)", g["input_tax"]], ["Net GST payable (collected - paid)", g["net_tax"]], [],
+                     ["Assumes every sale is within your own state (GST split half CGST, half SGST). Share with your accountant; this is a summary, not a return."]]),
+        ("Sales by rate", [rate_hdr] + rate_rows(g["sales_by_rate"])),
+        ("Returns by rate", [rate_hdr] + rate_rows(g["returns_by_rate"])),
+        ("Purchases by rate", [rate_hdr] + rate_rows(g["purchases_by_rate"])),
+        ("HSN summary", [["HSN", "Unit", "GST rate %", "Quantity", "Taxable value", "GST", "Value"]] +
+         [[x["hsn"], x["unit"], x["rate"], x["qty"], x["taxable"], x["gst"], x["value"]] for x in g["hsn"]]),
+        ("B2B invoices", [["Invoice", "Date", "Customer", "GSTIN", "Taxable value", "GST", "Invoice value"]] +
+         [[x["number"], x["bill_date"], x["customer_name"], x["customer_gstin"], x["taxable"], x["gst"], x["total"]] for x in g["b2b"]]),
+        ("B2B credit notes", [["Credit note", "Against invoice", "Date", "Customer", "GSTIN", "Taxable value", "GST", "Value"]] +
+         [[x["number"], x["bill_number"], x["note_date"], x["customer_name"], x["customer_gstin"], x["taxable"], x["gst"], x["total"]]
+          for x in g["b2b_credit_notes"]]),
+    ]
+    return Response(write_xlsx(sheets), media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="gst-summary-{a}-to-{b}.xlsx"'})
+
+
+# ------------------------------------------------------------------- export
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_BAD_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _col_letter(i: int) -> str:
+    s = ""
+    i += 1
+    while i:
+        i, rem = divmod(i - 1, 26)
+        s = chr(65 + rem) + s
+    return s
+
+
+def write_xlsx(sheets: list[tuple[str, list[list]]]) -> bytes:
+    """A small .xlsx writer (no extra package). Text is stored as text, so '=1+1' stays text and never runs as a formula."""
+    names: list[str] = []
+    for n, _ in sheets:
+        n = re.sub(r"[\[\]:*?/\\]", " ", n).strip()[:31] or "Sheet"
+        base, k = n, 2
+        while n.lower() in (x.lower() for x in names):
+            n = f"{base[:28]} {k}"
+            k += 1
+        names.append(n)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Default Extension="xml" ContentType="application/xml"/>'
+                   '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                   + "".join(f'<Override PartName="/xl/worksheets/sheet{i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                             for i in range(len(sheets))) + "</Types>")
+        z.writestr("_rels/.rels",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                   "</Relationships>")
+        z.writestr("xl/workbook.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                   'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+                   + "".join(f'<sheet name="{xml_escape(n, {chr(34): "&quot;"})}" sheetId="{i + 1}" r:id="rId{i + 1}"/>' for i, n in enumerate(names))
+                   + "</sheets></workbook>")
+        z.writestr("xl/_rels/workbook.xml.rels",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   + "".join(f'<Relationship Id="rId{i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+                             f'Target="worksheets/sheet{i + 1}.xml"/>' for i in range(len(sheets))) + "</Relationships>")
+        for i, (_, rows) in enumerate(sheets):
+            parts = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>']
+            for ri, row in enumerate(rows, 1):
+                cells = []
+                for ci, v in enumerate(row):
+                    ref = f"{_col_letter(ci)}{ri}"
+                    if v is None or v == "":
+                        continue
+                    if isinstance(v, bool):
+                        v = "Yes" if v else "No"
+                    if isinstance(v, (int, float)):
+                        cells.append(f'<c r="{ref}"><v>{repr(float(v)) if isinstance(v, float) else v}</v></c>')
+                    else:
+                        txt = xml_escape(_BAD_XML.sub("", str(v)))
+                        cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{txt}</t></is></c>')
+                parts.append(f'<row r="{ri}">{"".join(cells)}</row>')
+            parts.append("</sheetData></worksheet>")
+            z.writestr(f"xl/worksheets/sheet{i + 1}.xml", "".join(parts))
+    return buf.getvalue()
+
+
+def _sheet(con, sql: str, args: tuple = ()) -> list[list]:
+    cur = con.execute(sql, args)
+    return [[c[0] for c in cur.description]] + [list(r) for r in cur.fetchall()]
+
+
+@app.get("/api/export/data.xlsx", dependencies=OWN)
+def export_data():
+    """Everything in the shop as one Excel file - items, customers, bills, payments, purchases and so on."""
+    with db() as con:
+        sheets = [
+            ("Items", _sheet(con, "SELECT id, name, spec, brand, category, unit, sell_price, cost_price, gst_rate, hsn, warranty_months, "
+                                  "low_stock, stock, barcode, active FROM items ORDER BY id")),
+            ("Customers", _sheet(con, f"SELECT c.id, c.name, c.phone, c.kind, c.address, c.gstin, c.notes, c.opening_balance, "
+                                      f"{balance_sql()} AS balance_now FROM customers c ORDER BY c.id")),
+            ("Bills", _sheet(con, "SELECT id, bill_date, customer_name, customer_phone, customer_gstin, subtotal, discount, total, taxable, gst, "
+                                  "paid, mode, status, note FROM bills ORDER BY id")),
+            ("Bill lines", _sheet(con, "SELECT bill_id, name, spec, brand, unit, qty, rate, gst_rate, hsn, line_total, taxable, gst, serial, "
+                                       "warranty_until, cost FROM bill_lines ORDER BY id")),
+            ("Customer payments", _sheet(con, "SELECT p.paid_on, c.name AS customer, p.amount, p.mode, p.note, p.bill_id "
+                                             "FROM payments p JOIN customers c ON c.id=p.customer_id ORDER BY p.id")),
+            ("Credit notes", _sheet(con, "SELECT id, bill_id, note_date, customer_name, total, taxable, gst, refund, mode, reason FROM credit_notes ORDER BY id")),
+            ("Suppliers", _sheet(con, f"SELECT s.id, s.name, s.phone, s.gstin, s.address, s.opening_balance, {supplier_balance_sql()} AS balance_now "
+                                      f"FROM suppliers s ORDER BY s.id")),
+            ("Purchases", _sheet(con, "SELECT p.id, p.purchase_date, s.name AS supplier, p.invoice_no, p.total, p.taxable, p.gst, p.paid, p.status "
+                                      "FROM purchases p JOIN suppliers s ON s.id=p.supplier_id ORDER BY p.id")),
+            ("Purchase lines", _sheet(con, "SELECT purchase_id, name, spec, brand, unit, qty, rate, gst_rate, line_total FROM purchase_lines ORDER BY id")),
+            ("Supplier payments", _sheet(con, "SELECT x.paid_on, s.name AS supplier, x.amount, x.mode, x.note FROM supplier_payments x "
+                                             "JOIN suppliers s ON s.id=x.supplier_id ORDER BY x.id")),
+            ("Quotations", _sheet(con, "SELECT id, quote_date, valid_until, customer_name, customer_phone, total, status, bill_id FROM quotes ORDER BY id")),
+        ]
+    return Response(write_xlsx(sheets), media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="shop-data-{today().isoformat()}.xlsx"'})
+
+
+@app.get("/api/export/backup.db", dependencies=OWN)
+def export_backup():
+    """A consistent copy of the whole database file (safe to take while the shop is working)."""
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        src, dst = sqlite3.connect(DB_PATH, timeout=10), sqlite3.connect(path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+    except BaseException:
+        os.remove(path)
+        raise
+    return FileResponse(path, media_type="application/octet-stream", filename=f"electrical-backup-{today().isoformat()}.db",
+                        background=BackgroundTask(os.remove, path))
+
+
+# ---------------------------------------------------------- public price list
+@app.get("/api/public/catalog")
+def public_catalog(request: Request):
+    """What a customer may see: names, sizes, brands and selling prices. Never buying prices or stock counts."""
+    rate_limit("public", client_ip(request), limit=60, window=60)
+    with db() as con:
+        st = get_settings(con)
+        if not st["public_catalog"]:
+            raise HTTPException(404, "This page is not available")
+        rows = con.execute("SELECT name, spec, brand, category, unit, sell_price, (stock>0) AS in_stock FROM items "
+                           "WHERE active=1 ORDER BY category, name, spec LIMIT 3000").fetchall()
+    return {"shop": {k: st[k] for k in ("name", "phone", "address")},
+            "items": [dict(r, in_stock=bool(r["in_stock"])) for r in rows]}
+
+
+# ------------------------------------------------------- daily digest (Telegram)
+_digest_lock = threading.Lock()
+
+
+def money_text(v: float) -> str:
+    return f"Rs {v:,.0f}"
+
+
+def day_figures(con, day: str) -> dict:
+    one = lambda sql, *a: con.execute(sql, a).fetchone()[0]                                  # noqa: E731
+    sales = one("SELECT COALESCE(SUM(total),0) FROM bills WHERE status='ACTIVE' AND bill_date=?", day)
+    n = one("SELECT COUNT(*) FROM bills WHERE status='ACTIVE' AND bill_date=?", day)
+    ret = one("SELECT COALESCE(SUM(total),0) FROM credit_notes WHERE note_date=?", day)
+    got = (one("SELECT COALESCE(SUM(amount),0) FROM payments WHERE paid_on=?", day)
+           + one("SELECT COALESCE(SUM(paid),0) FROM bills WHERE status='ACTIVE' AND customer_id IS NULL AND bill_date=?", day)
+           - one("SELECT COALESCE(SUM(refund),0) FROM credit_notes WHERE note_date=?", day))
+    return {"sales": r2(sales - ret), "bills": n, "returns": r2(ret), "collected": r2(got)}
+
+
+def digest_text() -> str:
+    # an evening digest talks about today; a morning one talks about yesterday
+    day = today() if DIGEST_HOUR >= 16 else today() - timedelta(days=1)
+    with db() as con:
+        shop = get_settings(con)["name"]
+        f = day_figures(con, day.isoformat())
+    s = summary()
+    label = "Today" if day == today() else "Yesterday"
+    lines = [f"{shop} - {day.strftime('%d %b %Y')}",
+             f"{label}: sales {money_text(f['sales'])} in {f['bills']} bills" + (f" (returns {money_text(f['returns'])} already taken off)" if f["returns"] else ""),
+             f"Money received {label.lower()}: {money_text(f['collected'])}",
+             f"Customers owe you: {money_text(s['outstanding'])} ({s['owing_count']} people)"]
+    lines += [f"   {d['name']}: {money_text(d['balance'])}" for d in s["dues"][:3]]
+    if s["payable"] > 0:
+        lines.append(f"You owe suppliers: {money_text(s['payable'])}")
+    if s["low_count"]:
+        lines.append(f"Low stock ({s['low_count']}): " + ", ".join(" ".join(x for x in (i["name"], i["spec"]) if x) for i in s["low"][:5]))
+    return "\n".join(lines)
+
+
+def send_telegram(text: str) -> None:
+    if not (TELEGRAM_TOKEN and TELEGRAM_CHAT):
+        raise RuntimeError("Telegram is not set up")
+    req = urllib.request.Request(f"{TELEGRAM_API}/bot{TELEGRAM_TOKEN}/sendMessage", method="POST",
+                                 data=json.dumps({"chat_id": TELEGRAM_CHAT, "text": text}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            ok = json.loads(resp.read().decode("utf-8", "replace")).get("ok")
+    except urllib.error.HTTPError as e:                      # never put the URL in the message - it contains the bot token
+        raise RuntimeError(f"Telegram refused the message (code {e.code}). Check the bot token and chat id.")
+    except Exception as e:
+        raise RuntimeError(f"Could not reach Telegram ({type(e).__name__})")
+    if not ok:
+        raise RuntimeError("Telegram did not accept the message")
+
+
+def digest_once() -> bool:
+    """Send today's digest if it is time and it has not been sent yet. Safe to call from several processes."""
+    if not (TELEGRAM_TOKEN and TELEGRAM_CHAT):
+        return False
+    with _digest_lock:
+        stamp = today().isoformat()
+        if datetime.now(IST).hour < DIGEST_HOUR:
+            return False
+        with db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            prev = meta_get(con, "last_digest")
+            if prev == stamp:
+                return False
+            meta_set(con, "last_digest", stamp)              # claim the slot first so a second process does not also send
+        try:
+            send_telegram(digest_text())
+        except Exception:
+            with db() as con:
+                meta_set(con, "last_digest", prev)
+            raise
+        return True
+
+
+def _digest_loop():
+    wait = 60
+    while True:
+        time.sleep(wait)
+        try:
+            digest_once()
+            wait = 60
+        except Exception as e:
+            print("digest failed:", e)
+            wait = 900                                       # try again in 15 minutes
+
+
+@app.post("/api/owner/digest/test", dependencies=OWN)
+def digest_test():
+    if not (TELEGRAM_TOKEN and TELEGRAM_CHAT):
+        raise HTTPException(409, "Telegram is not set up. Add ELEC_TELEGRAM_TOKEN and ELEC_TELEGRAM_CHAT.")
+    try:
+        send_telegram(digest_text())
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    return {"ok": True}
+
+
+if TELEGRAM_TOKEN and TELEGRAM_CHAT:
+    threading.Thread(target=_digest_loop, daemon=True, name="digest").start()
 
 
 # ------------------------------------------------------------------ pages
@@ -1257,6 +2362,18 @@ def page_owner():
 @app.get("/invoice/{bill_id}", include_in_schema=False)
 def page_invoice(bill_id: int):
     return FileResponse(STATIC / "invoice.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/doc/{kind}/{doc_id}", include_in_schema=False)
+def page_doc(kind: str, doc_id: int):
+    if kind not in ("creditnote", "quote"):
+        raise HTTPException(404, "Not found")
+    return FileResponse(STATIC / "doc.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/shop", include_in_schema=False)
+def page_shop():
+    return FileResponse(STATIC / "shop.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/healthz", include_in_schema=False)

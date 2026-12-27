@@ -21,3 +21,7 @@ services:
         value: ""
       - key: ELEC_OWNER_PASSWORD
         sync: false           # Render asks you for this at creation - never put it in the file
+      # Optional - add these later in Render > Environment when you want them (never write real values in this file):
+      #   ELEC_STAFF_PASSWORD   a second password for counter staff (they can bill but see no buying prices, profit or settings)
+      #   ELEC_TELEGRAM_TOKEN   + ELEC_TELEGRAM_CHAT   a daily summary on Telegram (make a bot with @BotFather)
+      #   ELEC_DIGEST_HOUR      hour of the day (0-23, India time) to send it; default 9 = 9 AM about yesterday, 16 or later = about today
