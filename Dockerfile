@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py .
 COPY seed_items.json .
+COPY sample-data ./sample-data
 COPY static ./static
 
 # Stock, bills and customers live in /data. On Render attach a persistent disk at /data -
