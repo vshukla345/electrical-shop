@@ -1468,36 +1468,47 @@ def seed_demo_data() -> None:
 
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
-        if meta_get(con, "demo_data_loaded") == "1":
-            return
-        # Never mix demo records into a database that already contains shop activity.
-        protected_tables = (
-            "items", "customers", "bills", "payments", "stock_moves",
-            "suppliers", "purchases", "supplier_payments", "credit_notes",
-            "quotes",
-        )
-        if any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in protected_tables):
-            return
-
-        item_rows = read_records("items", items_file.read_bytes(), items_file.name)
-        customer_rows = read_records("customers", customers_file.read_bytes(), customers_file.name)
-        if not item_rows or not customer_rows:
-            raise RuntimeError("Demo CSV files must both contain at least one data row")
-
-        for _, rec in item_rows:
-            item = _item_from_rec(rec)
-            if item.unit in WHOLE_UNITS and item.opening_stock != int(item.opening_stock):
-                raise RuntimeError(f"Demo stock for {item.name} must be a whole number")
-            _insert_item(con, item)
-
-        for _, rec in customer_rows:
-            customer = _customer_from_rec(rec)
-            con.execute(
-                """INSERT INTO customers(name,phone,kind,address,gstin,notes,created_at,opening_balance)
-                   VALUES (?,?,?,?,?,?,?,?)""",
-                (customer.name, customer.phone, customer.kind, customer.address, customer.gstin,
-                 customer.notes, now_iso(), r2(customer.opening_balance)),
+        already_seeded = meta_get(con, "demo_data_loaded") == "1"
+        if already_seeded:
+            if meta_get(con, "demo_activity_loaded") == "1":
+                return
+            # Upgrade only the app's own earlier first-run demo database. Never add
+            # transactions to a shop that has started recording real activity.
+            activity_tables = ("bills", "payments", "suppliers", "purchases", "supplier_payments", "credit_notes", "quotes")
+            if any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in activity_tables):
+                return
+            if con.execute("SELECT COUNT(*) FROM items").fetchone()[0] != 15:
+                return
+            if con.execute("SELECT COUNT(*) FROM customers").fetchone()[0] != 15:
+                return
+        else:
+            # A brand-new database must be completely empty before the initial demo load.
+            protected_tables = (
+                "items", "customers", "bills", "payments", "stock_moves",
+                "suppliers", "purchases", "supplier_payments", "credit_notes",
+                "quotes",
             )
+            if any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in protected_tables):
+                return
+            item_rows = read_records("items", items_file.read_bytes(), items_file.name)
+            customer_rows = read_records("customers", customers_file.read_bytes(), customers_file.name)
+            if not item_rows or not customer_rows:
+                raise RuntimeError("Demo CSV files must both contain at least one data row")
+
+            for _, rec in item_rows:
+                item = _item_from_rec(rec)
+                if item.unit in WHOLE_UNITS and item.opening_stock != int(item.opening_stock):
+                    raise RuntimeError(f"Demo stock for {item.name} must be a whole number")
+                _insert_item(con, item)
+
+            for _, rec in customer_rows:
+                customer = _customer_from_rec(rec)
+                con.execute(
+                    """INSERT INTO customers(name,phone,kind,address,gstin,notes,created_at,opening_balance)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (customer.name, customer.phone, customer.kind, customer.address, customer.gstin,
+                     customer.notes, now_iso(), r2(customer.opening_balance)),
+                )
 
         # Populate the remaining modules with linked, fictional demo activity.
         # IDs are resolved by natural keys so this remains safe if CSV row order changes.
@@ -1686,7 +1697,9 @@ def seed_demo_data() -> None:
                     (suppliers["PowerTech Wholesale"], None, 2500, "BANK", "Demo payment against old balance",
                      (day - timedelta(days=1)).isoformat(), stamp))
         meta_set(con, "demo_data_loaded", "1")
-        meta_set(con, "demo_data_loaded_at", now_iso())
+        meta_set(con, "demo_data_loaded_at", meta_get(con, "demo_data_loaded_at") or now_iso())
+        meta_set(con, "demo_activity_loaded", "1")
+        meta_set(con, "demo_activity_loaded_at", now_iso())
 
 
 # Run after the CSV import parsers and model validators have been defined.
