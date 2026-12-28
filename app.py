@@ -1671,7 +1671,7 @@ def seed_demo_data() -> None:
             qdate = day - timedelta(days=age)
             cur = con.execute(
                 """INSERT INTO quotes(customer_id,customer_name,customer_phone,quote_date,valid_until,subtotal,discount,total,
-                   taxable,gst,note,status,created_at) SELECT id,name,phone,?,?,?,?,?,?,?,?,?,?,? FROM customers WHERE id=?""",
+                   taxable,gst,note,status,created_at) SELECT id,name,phone,?,?,?,?,?,?,?,?,?,? FROM customers WHERE id=?""",
                 (qdate.isoformat(), (qdate + timedelta(days=15)).isoformat(), subtotal, 0, subtotal, taxable, gst,
                  note, "OPEN", stamp, customers[cname]))
             qid = cur.lastrowid
