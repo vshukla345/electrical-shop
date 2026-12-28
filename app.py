@@ -1468,39 +1468,238 @@ def seed_demo_data() -> None:
 
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
-        if meta_get(con, "demo_data_loaded") == "1":
-            return
-        # Never mix demo records into a database that already contains shop activity.
-        protected_tables = (
-            "items", "customers", "bills", "payments", "stock_moves",
-            "suppliers", "purchases", "supplier_payments", "credit_notes",
-            "quotes",
-        )
-        if any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in protected_tables):
-            return
-
-        item_rows = read_records("items", items_file.read_bytes(), items_file.name)
-        customer_rows = read_records("customers", customers_file.read_bytes(), customers_file.name)
-        if not item_rows or not customer_rows:
-            raise RuntimeError("Demo CSV files must both contain at least one data row")
-
-        for _, rec in item_rows:
-            item = _item_from_rec(rec)
-            if item.unit in WHOLE_UNITS and item.opening_stock != int(item.opening_stock):
-                raise RuntimeError(f"Demo stock for {item.name} must be a whole number")
-            _insert_item(con, item)
-
-        for _, rec in customer_rows:
-            customer = _customer_from_rec(rec)
-            con.execute(
-                """INSERT INTO customers(name,phone,kind,address,gstin,notes,created_at,opening_balance)
-                   VALUES (?,?,?,?,?,?,?,?)""",
-                (customer.name, customer.phone, customer.kind, customer.address, customer.gstin,
-                 customer.notes, now_iso(), r2(customer.opening_balance)),
+        already_seeded = meta_get(con, "demo_data_loaded") == "1"
+        if already_seeded:
+            if meta_get(con, "demo_activity_loaded") == "1":
+                return
+            # Upgrade only the app's own earlier first-run demo database. Never add
+            # transactions to a shop that has started recording real activity.
+            activity_tables = ("bills", "payments", "suppliers", "purchases", "supplier_payments", "credit_notes", "quotes")
+            if any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in activity_tables):
+                return
+            if con.execute("SELECT COUNT(*) FROM items").fetchone()[0] != 15:
+                return
+            if con.execute("SELECT COUNT(*) FROM customers").fetchone()[0] != 15:
+                return
+        else:
+            # A brand-new database must be completely empty before the initial demo load.
+            protected_tables = (
+                "items", "customers", "bills", "payments", "stock_moves",
+                "suppliers", "purchases", "supplier_payments", "credit_notes",
+                "quotes",
             )
+            if any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in protected_tables):
+                return
+            item_rows = read_records("items", items_file.read_bytes(), items_file.name)
+            customer_rows = read_records("customers", customers_file.read_bytes(), customers_file.name)
+            if not item_rows or not customer_rows:
+                raise RuntimeError("Demo CSV files must both contain at least one data row")
 
+            for _, rec in item_rows:
+                item = _item_from_rec(rec)
+                if item.unit in WHOLE_UNITS and item.opening_stock != int(item.opening_stock):
+                    raise RuntimeError(f"Demo stock for {item.name} must be a whole number")
+                _insert_item(con, item)
+
+            for _, rec in customer_rows:
+                customer = _customer_from_rec(rec)
+                con.execute(
+                    """INSERT INTO customers(name,phone,kind,address,gstin,notes,created_at,opening_balance)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (customer.name, customer.phone, customer.kind, customer.address, customer.gstin,
+                     customer.notes, now_iso(), r2(customer.opening_balance)),
+                )
+
+        # Populate the remaining modules with linked, fictional demo activity.
+        # IDs are resolved by natural keys so this remains safe if CSV row order changes.
+        items = {}
+        for r in con.execute("SELECT id,name FROM items"):
+            items[r["name"]] = r["id"]
+        customers = {}
+        for r in con.execute("SELECT id,name FROM customers"):
+            customers[r["name"]] = r["id"]
+        stamp = now_iso()
+        day = today()
+
+        supplier_rows = [
+            ("Shree Electrical Distributors", "9123456701", "Fazalganj, Kanpur", 3500),
+            ("BrightLite India Supply", "9123456702", "Panki Industrial Area, Kanpur", 0),
+            ("PowerTech Wholesale", "9123456703", "Dada Nagar, Kanpur", 12500),
+        ]
+        suppliers = {}
+        for name, phone, address, opening in supplier_rows:
+            cur = con.execute(
+                "INSERT INTO suppliers(name,phone,address,notes,opening_balance,created_at) VALUES (?,?,?,?,?,?)",
+                (name, phone, address, "Fictional demo supplier", opening, stamp))
+            suppliers[name] = cur.lastrowid
+
+        def demo_amount(rate, qty, gst_rate):
+            total = r2(rate * qty)
+            taxable = r2(total / (1 + gst_rate / 100))
+            return total, taxable, r2(total - taxable)
+
+        # Purchases increase inventory and create supplier balances/payments.
+        purchase_specs = [
+            ("Shree Electrical Distributors", "SD- DEMO-101", 0, [("FR PVC House Wire", 3, 1850), ("MCB Single Pole", 12, 132)]),
+            ("BrightLite India Supply", "BL-DEMO-204", 2, [("LED Bulb", 30, 64), ("LED Tube Light", 12, 205)]),
+            ("PowerTech Wholesale", "PT-DEMO-087", 1, [("Ceiling Fan", 3, 2050), ("Exhaust Fan", 4, 590)]),
+            ("Shree Electrical Distributors", "SD-DEMO-119", 0, [("Modular Switch", 40, 31), ("Modular Socket", 20, 96)]),
+        ]
+        for supplier_name, invoice, age, lines in purchase_specs:
+            purchase_date = (day - timedelta(days=age + 2)).isoformat()
+            total = taxable = gst = subtotal = 0.0
+            prepared = []
+            for item_name, qty, rate in lines:
+                it = con.execute("SELECT * FROM items WHERE id=?", (items[item_name],)).fetchone()
+                amount, tx, tax = demo_amount(rate, qty, it["gst_rate"])
+                subtotal = r2(subtotal + amount)
+                taxable = r2(taxable + tx)
+                gst = r2(gst + tax)
+                prepared.append((it, qty, rate, amount, tx, tax))
+            total = r2(subtotal)
+            paid = r2(total * (0.65 if age == 0 else 1.0))
+            cur = con.execute(
+                """INSERT INTO purchases(supplier_id,invoice_no,purchase_date,subtotal,discount,total,taxable,gst,paid,mode,note,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (suppliers[supplier_name], invoice, purchase_date, subtotal, 0, total, taxable, gst, paid,
+                 "BANK", "Fictional demo purchase", stamp))
+            pid = cur.lastrowid
+            for it, qty, rate, amount, tx, tax in prepared:
+                con.execute(
+                    """INSERT INTO purchase_lines(purchase_id,item_id,name,spec,brand,unit,qty,rate,gst_rate,hsn,line_total,taxable,gst)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (pid, it["id"], it["name"], it["spec"], it["brand"], it["unit"], qty, rate, it["gst_rate"],
+                     it["hsn"], amount, tx, tax))
+                old = con.execute("SELECT stock,cost_price FROM items WHERE id=?", (it["id"],)).fetchone()
+                cost = r2((old["stock"] * old["cost_price"] + qty * r2(amount / qty)) / (old["stock"] + qty))
+                con.execute("UPDATE items SET stock=round(stock+?,3),cost_price=? WHERE id=?", (qty, cost, it["id"]))
+                con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
+                            (it["id"], qty, "PURCHASE", f"PUR-DEMO-{pid:04d}", supplier_name, stamp))
+            if paid:
+                con.execute(
+                    "INSERT INTO supplier_payments(supplier_id,purchase_id,amount,mode,note,paid_on,created_at) VALUES (?,?,?,?,?,?,?)",
+                    (suppliers[supplier_name], pid, paid, "BANK", "Demo payment with purchase", purchase_date, stamp))
+
+        # Customer-specific pricing demonstrates negotiated contractor rates.
+        con.execute("INSERT OR REPLACE INTO customer_prices(customer_id,item_id,price) VALUES (?,?,?)",
+                    (customers["Sharma Builders"], items["Modular Switch"], 42))
+        con.execute("INSERT OR REPLACE INTO customer_prices(customer_id,item_id,price) VALUES (?,?,?)",
+                    (customers["Kumar Electricals"], items["LED Bulb"], 82))
+
+        def add_demo_bill(customer_name, age, line_specs, paid_ratio, mode, note):
+            cust_id = customers[customer_name]
+            bill_date = (day - timedelta(days=age)).isoformat()
+            prepared = []
+            subtotal = taxable = gst = 0.0
+            for item_name, qty in line_specs:
+                it = con.execute("SELECT * FROM items WHERE id=?", (items[item_name],)).fetchone()
+                rate = it["sell_price"]
+                amount, tx, tax = demo_amount(rate, qty, it["gst_rate"])
+                prepared.append((it, qty, rate, amount, tx, tax))
+                subtotal = r2(subtotal + amount)
+                taxable = r2(taxable + tx)
+                gst = r2(gst + tax)
+            paid = r2(subtotal * paid_ratio)
+            cur = con.execute(
+                """INSERT INTO bills(customer_id,customer_name,customer_phone,customer_gstin,customer_address,bill_date,
+                   subtotal,discount,total,taxable,gst,paid,mode,note,created_at)
+                   SELECT id,name,phone,gstin,address,?,?,?,?,?,?,?,?,?,? FROM customers WHERE id=?""",
+                (bill_date, subtotal, 0, subtotal, taxable, gst, paid, mode, note, stamp, cust_id))
+            bid = cur.lastrowid
+            for it, qty, rate, amount, tx, tax in prepared:
+                warranty = add_months(day - timedelta(days=age), it["warranty_months"]).isoformat() if it["warranty_months"] else None
+                serial = f"DEMO-{bid:04d}-{it['id']:03d}" if it["warranty_months"] else ""
+                con.execute(
+                    """INSERT INTO bill_lines(bill_id,item_id,name,spec,brand,unit,qty,rate,gst_rate,hsn,line_total,taxable,gst,
+                       serial,warranty_until,cost) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (bid, it["id"], it["name"], it["spec"], it["brand"], it["unit"], qty, rate, it["gst_rate"],
+                     it["hsn"], amount, tx, tax, serial, warranty, it["cost_price"]))
+                con.execute("UPDATE items SET stock=round(stock-?,3) WHERE id=?", (qty, it["id"]))
+                con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
+                            (it["id"], -qty, "SALE", f"INV-{bid:05d}", customer_name, stamp))
+            if paid:
+                con.execute(
+                    "INSERT INTO payments(customer_id,bill_id,amount,mode,note,paid_on,created_at) VALUES (?,?,?,?,?,?,?)",
+                    (cust_id, bid, paid, mode, "Demo collection at billing", bill_date, stamp))
+            return bid
+
+        bill_ids = []
+        bill_ids.append(add_demo_bill("Amit Verma", 1, [("FR PVC House Wire", 1), ("MCB Single Pole", 2), ("Modular Switch", 6)], 1.0, "UPI", "Home wiring materials"))
+        bill_ids.append(add_demo_bill("Sanjay Gupta", 3, [("FR PVC House Wire", 2), ("MCB Double Pole", 2), ("RCCB", 1)], 0.45, "BANK", "Apartment electrical work"))
+        bill_ids.append(add_demo_bill("Neha Electrical Works", 5, [("LED Bulb", 10), ("LED Tube Light", 4), ("Modular Socket", 8)], 1.0, "UPI", "Shop replenishment"))
+        bill_ids.append(add_demo_bill("Sharma Builders", 7, [("Flexible Cable 3 Core", 45), ("MCB Single Pole", 8), ("Contactor", 2)], 0.30, "BANK", "Commercial project supply"))
+        bill_ids.append(add_demo_bill("Mohit Yadav", 9, [("Ceiling Fan", 1), ("LED Bulb", 4)], 1.0, "CASH", "Residential purchase"))
+        bill_ids.append(add_demo_bill("Arun Singh", 11, [("Modular Switch", 12), ("Insulation Tape", 5)], 1.0, "UPI", "Electrician counter sale"))
+        bill_ids.append(add_demo_bill("Kumar Electricals", 14, [("MCB Double Pole", 4), ("LED Bulb", 12)], 0.60, "BANK", "Wholesale order"))
+        bill_ids.append(add_demo_bill("Deepak Mishra", 18, [("Ceiling Fan", 1), ("Exhaust Fan", 1)], 1.0, "CARD", "Fan purchase"))
+        bill_ids.append(add_demo_bill("Vikas Pal", 22, [("FR PVC House Wire", 1), ("Modular Socket", 4)], 0.50, "UPI", "Site material"))
+        bill_ids.append(add_demo_bill("R K Construction", 26, [("Flexible Cable 3 Core", 60), ("MCB Single Pole", 10), ("RCCB", 1)], 0.25, "BANK", "Building wiring phase 1"))
+        # A separate collection against older/opening customer dues.
+        for cname, amount, mode in (("Amit Verma", 1200, "UPI"), ("Sanjay Gupta", 2500, "BANK"),
+                                    ("Sharma Builders", 5000, "BANK"), ("Vikas Pal", 900, "CASH")):
+            con.execute("INSERT INTO payments(customer_id,bill_id,amount,mode,note,paid_on,created_at) VALUES (?,?,?, ?,?,?,?)",
+                        (customers[cname], None, amount, mode, "Demo khata collection", (day - timedelta(days=1)).isoformat(), stamp))
+
+        # One partial return creates a visible credit note and puts stock back.
+        return_bill = bill_ids[4]
+        sold = con.execute("SELECT * FROM bill_lines WHERE bill_id=? AND item_id=? ORDER BY id LIMIT 1",
+                           (return_bill, items["LED Bulb"])).fetchone()
+        if sold:
+            amount, tx, tax = demo_amount(sold["rate"], 1, sold["gst_rate"])
+            cur = con.execute(
+                """INSERT INTO credit_notes(bill_id,customer_id,customer_name,customer_phone,customer_gstin,note_date,
+                   total,taxable,gst,refund,mode,reason,created_at)
+                   SELECT b.id,b.customer_id,b.customer_name,b.customer_phone,b.customer_gstin,?,?,?,?,?,?,?,?
+                   FROM bills b WHERE b.id=?""",
+                ((day - timedelta(days=2)).isoformat(), amount, tx, tax, amount, "UPI", "One LED bulb returned - demo", stamp, return_bill))
+            nid = cur.lastrowid
+            con.execute(
+                """INSERT INTO credit_note_lines(note_id,bill_line_id,item_id,name,spec,brand,unit,qty,gst_rate,hsn,
+                   line_total,taxable,gst,cost,restock) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (nid, sold["id"], sold["item_id"], sold["name"], sold["spec"], sold["brand"], sold["unit"], 1,
+                 sold["gst_rate"], sold["hsn"], amount, tx, tax, sold["cost"], 1))
+            con.execute("UPDATE items SET stock=round(stock+1,3) WHERE id=?", (sold["item_id"],))
+            con.execute("INSERT INTO stock_moves(item_id,qty,reason,ref,note,created_at) VALUES (?,?,?,?,?,?)",
+                        (sold["item_id"], 1, "RETURN", f"CN-{nid:05d}", "Demo customer return", stamp))
+
+        # Open, converted and cancelled quotations make the quotations screen useful.
+        quote_specs = [
+            ("Pooja Enterprises", 0, [("Contactor", 4), ("Control Relay", 6)], "Office panel maintenance"),
+            ("Sunrise Facility Services", 1, [("LED Tube Light", 24), ("LED Bulb", 40)], "Annual lighting replacement"),
+            ("R K Construction", 2, [("FR PVC House Wire", 5), ("RCCB", 3)], "Apartment project estimate"),
+            ("Imran Khan", 3, [("Ceiling Fan", 2), ("Modular Switch", 10)], "Home renovation estimate"),
+        ]
+        for cname, age, lines, note in quote_specs:
+            prepared = []
+            subtotal = taxable = gst = 0.0
+            for item_name, qty in lines:
+                it = con.execute("SELECT * FROM items WHERE id=?", (items[item_name],)).fetchone()
+                amount, tx, tax = demo_amount(it["sell_price"], qty, it["gst_rate"])
+                prepared.append((it, qty, it["sell_price"], amount, tx, tax))
+                subtotal = r2(subtotal + amount)
+                taxable = r2(taxable + tx)
+                gst = r2(gst + tax)
+            qdate = day - timedelta(days=age)
+            cur = con.execute(
+                """INSERT INTO quotes(customer_id,customer_name,customer_phone,quote_date,valid_until,subtotal,discount,total,
+                   taxable,gst,note,status,created_at) SELECT id,name,phone,?,?,?,?,?,?,?,?,?,? FROM customers WHERE id=?""",
+                (qdate.isoformat(), (qdate + timedelta(days=15)).isoformat(), subtotal, 0, subtotal, taxable, gst,
+                 note, "OPEN", stamp, customers[cname]))
+            qid = cur.lastrowid
+            for it, qty, rate, amount, tx, tax in prepared:
+                con.execute(
+                    """INSERT INTO quote_lines(quote_id,item_id,name,spec,brand,unit,qty,rate,gst_rate,hsn,line_total,taxable,gst)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (qid, it["id"], it["name"], it["spec"], it["brand"], it["unit"], qty, rate, it["gst_rate"],
+                     it["hsn"], amount, tx, tax))
+        # One supplier payment against the old opening balance.
+        con.execute("INSERT INTO supplier_payments(supplier_id,purchase_id,amount,mode,note,paid_on,created_at) VALUES (?,?,?,?,?,?,?)",
+                    (suppliers["PowerTech Wholesale"], None, 2500, "BANK", "Demo payment against old balance",
+                     (day - timedelta(days=1)).isoformat(), stamp))
         meta_set(con, "demo_data_loaded", "1")
-        meta_set(con, "demo_data_loaded_at", now_iso())
+        meta_set(con, "demo_data_loaded_at", meta_get(con, "demo_data_loaded_at") or now_iso())
+        meta_set(con, "demo_activity_loaded", "1")
+        meta_set(con, "demo_activity_loaded_at", now_iso())
 
 
 # Run after the CSV import parsers and model validators have been defined.
