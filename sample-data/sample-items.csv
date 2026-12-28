@@ -1,0 +1,16 @@
+Name,Spec,Brand,Category,Unit,Selling price (with GST),Buying price,GST %,HSN,Warranty (months),Low stock alert,Stock now,Barcode
+FR PVC House Wire,1.5 sq mm 90 m coil,Polycab,Wires & Cables,coil,2180,1900,18,8544,0,2,12,
+FR PVC House Wire,2.5 sq mm 90 m coil,Polycab,Wires & Cables,coil,3500,3050,18,8544,0,2,8,
+Flexible Cable 3 Core,1.5 sq mm,Polycab,Wires & Cables,m,58,49,18,8544,0,100,350,
+MCB Single Pole,16A C-curve,Legrand,Switchgear,pcs,175,140,18,8536,12,10,35,8901234501001
+MCB Double Pole,32A C-curve,Legrand,Switchgear,pcs,520,415,18,8536,12,5,18,8901234501002
+RCCB,40A 30mA 4 Pole,Legrand,Switchgear,pcs,1650,1320,18,8536,24,3,7,8901234501003
+Modular Switch,6A 1 way,Anchor Roma,Switches & Sockets,pcs,45,34,18,8536,0,30,120,8901234501004
+Modular Socket,6/16A 3 pin,Anchor Roma,Switches & Sockets,pcs,135,103,18,8536,0,15,55,8901234501005
+LED Bulb,9W B22 cool white,Philips,Lighting,pcs,90,68,18,8539,12,20,95,8901234501006
+LED Tube Light,20W 4 ft,Philips,Lighting,pcs,280,215,18,8539,12,10,42,8901234501007
+Ceiling Fan,1200 mm,Havells,Fans,pcs,2650,2150,18,8414,24,3,9,8901234501008
+Exhaust Fan,150 mm,Havells,Fans,pcs,780,620,18,8414,12,3,11,8901234501009
+Insulation Tape,Black small,Steelgrip,Accessories,pcs,20,14,18,3919,0,20,80,8901234501010
+Contactor,9A 3 pole 230V coil,Schneider,Automation,pcs,1150,920,18,8536,12,3,10,8901234501011
+Control Relay,24V DC 8 pin with base,Omron,Automation,pcs,260,200,18,8536,6,5,24,8901234501012
